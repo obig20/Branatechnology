@@ -1,11 +1,28 @@
--- This init script runs as the postgres superuser when the container first starts.
--- It creates the postgres superuser password and grants required privileges.
 
--- Give the 'app' user CREATEDB so Alembic can create the test DB if needed
--- (production: remove CREATEDB, only keep CONNECT)
-ALTER USER app CREATEDB;
+-- Daily Close Docker test database initialization.
+-- This script runs as the postgres superuser.
 
--- Create a postgres superuser for running migrations with FORCE RLS bypass
--- The password is set via POSTGRES_SUPERUSER_PASSWORD env or defaults below
--- In docker-compose we use the built-in postgres user; just ensure it has a password.
-ALTER USER postgres PASSWORD 'changeme';
+-- Create a restricted application account.
+CREATE ROLE app
+    WITH LOGIN
+    PASSWORD 'testpass'
+    NOSUPERUSER
+    NOCREATEDB
+    NOCREATEROLE
+    NOBYPASSRLS;
+
+-- Allow application database access.
+GRANT CONNECT, TEMPORARY
+    ON DATABASE dailyclose_test TO app;
+
+-- Allow access to the public schema.
+GRANT USAGE ON SCHEMA public TO app;
+
+-- Automatically grant permissions on tables created
+-- by the postgres migration administrator.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app;
+
+-- Automatically grant permissions on sequences.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO app;

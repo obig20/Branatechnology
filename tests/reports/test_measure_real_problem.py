@@ -507,11 +507,18 @@ class TestReminderInvoiceNote:
 class TestConfirmBalanceTemplate:
     """confirm_balance.html must render the remittance-instruction-box."""
 
+    TEMPLATE_PATH = (
+        Path(__file__).resolve().parents[2]
+        / "app"
+        / "channels"
+        / "web"
+        / "templates"
+        / "confirm_balance.html"
+    )
+
     def test_confirm_balance_template_contains_instruction_box(self):
         """Template source must contain data-testid='remittance-instruction-box'."""
-        template_path = Path(
-            "C:/Users/Noha/Downloads/daily-close/app/channels/web/templates/confirm_balance.html"
-        )
+        template_path = self.TEMPLATE_PATH
         assert template_path.exists(), f"Template not found: {template_path}"
         content = template_path.read_text(encoding="utf-8")
         assert 'data-testid="remittance-instruction-box"' in content, \
@@ -520,9 +527,7 @@ class TestConfirmBalanceTemplate:
     def test_confirm_balance_template_no_inline_on_handlers(self):
         """confirm_balance.html must not contain inline on* handlers."""
         import re
-        template_path = Path(
-            "C:/Users/Noha/Downloads/daily-close/app/channels/web/templates/confirm_balance.html"
-        )
+        template_path = self.TEMPLATE_PATH
         content = template_path.read_text(encoding="utf-8")
         inline_handlers = re.findall(r'\bon\w+\s*=', content)
         assert len(inline_handlers) == 0, \
@@ -530,9 +535,7 @@ class TestConfirmBalanceTemplate:
 
     def test_confirm_balance_template_no_safe_filter(self):
         """confirm_balance.html must not use Jinja2 |safe filter (XSS risk)."""
-        template_path = Path(
-            "C:/Users/Noha/Downloads/daily-close/app/channels/web/templates/confirm_balance.html"
-        )
+        template_path = self.TEMPLATE_PATH
         content = template_path.read_text(encoding="utf-8")
         assert "|safe" not in content, "confirm_balance.html uses |safe filter — XSS risk"
 
