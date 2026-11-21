@@ -1,28 +1,38 @@
+-- This init script runs as the postgres superuser when the container first starts.
+-- It creates or updates the non-superuser application role and backup role.
 
--- Daily Close Docker test database initialization.
--- This script runs as the postgres superuser.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'app') THEN
+        CREATE ROLE app WITH LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    ELSE
+        ALTER ROLE app WITH LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
 
--- Create a restricted application account.
-CREATE ROLE app
-    WITH LOGIN
-    PASSWORD 'testpass'
-    NOSUPERUSER
-    NOCREATEDB
-    NOCREATEROLE
-    NOBYPASSRLS;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'backup_role') THEN
+        CREATE ROLE backup_role WITH LOGIN PASSWORD 'backup_secret_pass_123' BYPASSRLS;
+    ELSE
+        ALTER ROLE backup_role WITH BYPASSRLS;
+    END IF;
+END
+$$;
 
--- Allow application database access.
-GRANT CONNECT, TEMPORARY
-    ON DATABASE dailyclose_test TO app;
+DO $$
+BEGIN
+    EXECUTE format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO app, backup_role', current_database());
+END
+$$;
 
--- Allow access to the public schema.
-GRANT USAGE ON SCHEMA public TO app;
+GRANT USAGE ON SCHEMA public TO app, backup_role;
 
--- Automatically grant permissions on tables created
--- by the postgres migration administrator.
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app;
 
--- Automatically grant permissions on sequences.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    GRANT SELECT ON TABLES TO backup_role;
+
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO app;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    GRANT SELECT ON SEQUENCES TO backup_role;

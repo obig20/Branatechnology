@@ -298,7 +298,7 @@ def upgrade() -> None:
             ELSE
                 ALTER ROLE backup_role WITH BYPASSRLS;
             END IF;
-            GRANT CONNECT ON DATABASE dailyclose_test TO backup_role;
+            EXECUTE format('GRANT CONNECT ON DATABASE %I TO backup_role', current_database());
             GRANT USAGE ON SCHEMA public TO backup_role;
             GRANT SELECT ON ALL TABLES IN SCHEMA public TO backup_role;
             GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO backup_role;
