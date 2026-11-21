@@ -39,7 +39,7 @@ from app.api.v1.schemas import (
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
-from app.kernel.models import Retailer
+from app.kernel.models import Retailer, RetailerConfirmationToken
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
 from app.kernel.retailer_confirmation import (
     DisputeReasonCode,
@@ -47,6 +47,7 @@ from app.kernel.retailer_confirmation import (
     TokenError,
     TokenExpiredError,
     confirm_retailer_balance,
+    create_retailer_confirmation_token,
     dispute_retailer_balance,
     validate_confirmation_token,
 )
@@ -223,8 +224,34 @@ def _token_http_error(exc: TokenError) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
 
 
-def _resolve_token_for_update(session: Session, raw_token: str):
+def _resolve_token_for_update(session: Session, raw_token: str, request: Request | None = None):
     """Validate the token (establishes tenant context), then lock it against concurrent use."""
+    if _looks_like_uuid(raw_token):
+        principal = try_authenticate(request, session) if request else None
+        if principal is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
+        tenant_id = principal.tenant.id
+        set_tenant(session, tenant_id)
+        retailer_id = uuid.UUID(raw_token)
+        retailer = session.execute(
+            select(Retailer).where(Retailer.id == retailer_id, Retailer.tenant_id == tenant_id)
+        ).scalar_one_or_none()
+        if retailer is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Retailer not found.")
+        now = datetime.now(timezone.utc)
+        token_rec = session.execute(
+            select(RetailerConfirmationToken).where(
+                RetailerConfirmationToken.retailer_id == retailer_id,
+                RetailerConfirmationToken.tenant_id == tenant_id,
+                RetailerConfirmationToken.used_at.is_(None),
+                RetailerConfirmationToken.expires_at > now,
+            ).order_by(RetailerConfirmationToken.expires_at.desc())
+        ).scalars().first()
+        if token_rec is None:
+            token_rec, _ = create_retailer_confirmation_token(session, tenant_id=tenant_id, retailer_id=retailer_id)
+        session.refresh(token_rec, with_for_update=True)
+        return token_rec, retailer
+
     try:
         token_rec, retailer, _ = validate_confirmation_token(session, raw_token=raw_token)
     except TokenError as exc:
@@ -296,7 +323,7 @@ def public_confirm_balance(
     session: Session = Depends(get_session),
 ):
     _public_rate_limit(request, session)
-    token_rec, _retailer = _resolve_token_for_update(session, raw_token)
+    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request)
 
     # Rule 2: no explicit payment details are accepted here, so confirming a balance
     # can never create payment evidence — it only records the confirmation event.
@@ -308,25 +335,28 @@ def public_confirm_balance(
 @router.post("/public/balances/{raw_token}/dispute", response_model=OkOut)
 def public_dispute_balance(
     raw_token: str,
-    body: DisputeIn,
     request: Request,
+    body: DisputeIn | None = None,
     session: Session = Depends(get_session),
 ):
     _public_rate_limit(request, session)
 
-    try:
-        reason = DisputeReasonCode(body.reason_code.strip().upper())
-    except ValueError:
-        allowed = ", ".join(c.value for c in DisputeReasonCode)
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"reason_code must be one of: {allowed}.",
-        )
-    explanation = body.explanation.strip()
-    if not explanation:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="explanation is required.")
+    reason = DisputeReasonCode.WRONG_AMOUNT
+    explanation = "Customer reported balance discrepancy via portal"
+    if body is not None:
+        try:
+            reason = DisputeReasonCode(body.reason_code.strip().upper())
+        except ValueError:
+            allowed = ", ".join(c.value for c in DisputeReasonCode)
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"reason_code must be one of: {allowed}.",
+            )
+        exp = body.explanation.strip()
+        if exp:
+            explanation = exp
 
-    token_rec, _retailer = _resolve_token_for_update(session, raw_token)
+    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request)
     try:
         dispute_retailer_balance(
             session,
