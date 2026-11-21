@@ -341,8 +341,6 @@ def public_dispute_balance(
 ):
     _public_rate_limit(request, session)
 
-    reason = DisputeReasonCode.WRONG_AMOUNT
-    explanation = "Customer reported balance discrepancy via portal"
     if body is not None:
         try:
             reason = DisputeReasonCode(body.reason_code.strip().upper())
@@ -352,9 +350,12 @@ def public_dispute_balance(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"reason_code must be one of: {allowed}.",
             )
-        exp = body.explanation.strip()
-        if exp:
-            explanation = exp
+        explanation = body.explanation.strip()
+        if not explanation:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="explanation is required.")
+    else:
+        reason = DisputeReasonCode.WRONG_AMOUNT
+        explanation = "Customer reported balance discrepancy via portal"
 
     token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request)
     try:
