@@ -30,7 +30,7 @@ from app.inventory.exceptions import (
     StockAdjustmentForbiddenError,
     WarehouseNotFoundError,
 )
-from app.kernel.enums import InvoiceState, StockMovementType
+from app.kernel.enums import InvoiceState, PurchaseOrderStatus, StockMovementType
 from app.kernel.events import append_event
 from app.kernel.models import (
     Invoice,
@@ -39,6 +39,8 @@ from app.kernel.models import (
     ProductBatch,
     ProductCategory,
     ProductUOMConversion,
+    PurchaseOrder,
+    PurchaseOrderItem,
     StockLevel,
     StockMovement,
     Supplier,
@@ -1123,3 +1125,174 @@ def create_invoice_with_items(
         actor_id=actor_id,
     )
     return invoice
+
+
+# ---------------------------------------------------------------------------
+# Purchase Orders
+# ---------------------------------------------------------------------------
+def create_purchase_order(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    supplier_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    order_number: str,
+    items: list[dict],
+    order_date: date | None = None,
+    expected_delivery_date: date | None = None,
+    notes: str | None = None,
+    actor_id: uuid.UUID | None = None,
+) -> PurchaseOrder:
+    """Creates a purchase order and line items in DRAFT status."""
+    if not items:
+        raise ValueError("Purchase order must contain at least one line item.")
+
+    total_amount_santim = 0
+    po_item_records: list[PurchaseOrderItem] = []
+
+    for item in items:
+        prod_id = item["product_id"]
+        qty = int(item["quantity_ordered"])
+        if qty <= 0:
+            raise ValueError("Quantity ordered must be positive.")
+        unit_cost = int(item["unit_cost_santim"])
+        if unit_cost < 0:
+            raise ValueError("Unit cost must be non-negative.")
+        subtotal = qty * unit_cost
+        total_amount_santim += subtotal
+
+        po_item = PurchaseOrderItem(
+            tenant_id=tenant_id,
+            product_id=prod_id,
+            quantity_ordered=qty,
+            quantity_received=0,
+            unit_cost_santim=unit_cost,
+            subtotal_santim=subtotal,
+        )
+        po_item_records.append(po_item)
+
+    now = datetime.now(timezone.utc)
+    po = PurchaseOrder(
+        tenant_id=tenant_id,
+        supplier_id=supplier_id,
+        warehouse_id=warehouse_id,
+        order_number=order_number.strip(),
+        status=PurchaseOrderStatus.DRAFT.value,
+        order_date=order_date or now.date(),
+        expected_delivery_date=expected_delivery_date,
+        total_amount_santim=total_amount_santim,
+        notes=notes,
+        created_by=actor_id,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(po)
+    session.flush()
+
+    for po_item in po_item_records:
+        po_item.purchase_order_id = po.id
+        session.add(po_item)
+
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="purchase_order.created",
+        aggregate_type="purchase_order",
+        aggregate_id=po.id,
+        payload={
+            "order_number": po.order_number,
+            "supplier_id": str(supplier_id),
+            "warehouse_id": str(warehouse_id),
+            "total_amount_santim": total_amount_santim,
+            "items_count": len(po_item_records),
+        },
+        actor_id=actor_id,
+    )
+    return po
+
+
+def receive_purchase_order_items(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    purchase_order_id: uuid.UUID,
+    receipts: list[dict],
+    actor_id: uuid.UUID | None = None,
+) -> PurchaseOrder:
+    """
+    Receives quantities against a purchase order.
+    Increases stock in the PO destination warehouse via receive_stock.
+    Updates PO status: 'partially_received' or 'received'.
+    """
+    po = session.execute(
+        select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant_id, PurchaseOrder.id == purchase_order_id)
+    ).scalar_one_or_none()
+    if not po:
+        raise ValueError(f"Purchase order {purchase_order_id} not found.")
+
+    po_items = session.execute(
+        select(PurchaseOrderItem).where(
+            PurchaseOrderItem.tenant_id == tenant_id,
+            PurchaseOrderItem.purchase_order_id == purchase_order_id,
+        )
+    ).scalars().all()
+    items_by_id = {item.id: item for item in po_items}
+    items_by_prod = {item.product_id: item for item in po_items}
+
+    for rec in receipts:
+        po_item = None
+        if "po_item_id" in rec:
+            po_item = items_by_id.get(rec["po_item_id"])
+        elif "product_id" in rec:
+            po_item = items_by_prod.get(rec["product_id"])
+
+        if not po_item:
+            raise ValueError("No matching purchase order line item found for receipt.")
+
+        qty_to_receive = int(rec["quantity_received"])
+        if qty_to_receive <= 0:
+            continue
+
+        po_item.quantity_received += qty_to_receive
+
+        receive_stock(
+            session,
+            tenant_id=tenant_id,
+            product_id=po_item.product_id,
+            warehouse_id=po.warehouse_id,
+            quantity=qty_to_receive,
+            unit_cost_santim=po_item.unit_cost_santim,
+            batch_number=rec.get("batch_number"),
+            expiry_date=rec.get("expiry_date"),
+            supplier_id=po.supplier_id,
+            actor_id=actor_id,
+            reason=f"PO #{po.order_number} Receipt",
+        )
+
+    all_received = all(item.quantity_received >= item.quantity_ordered for item in po_items)
+    any_received = any(item.quantity_received > 0 for item in po_items)
+
+    if all_received:
+        po.status = PurchaseOrderStatus.RECEIVED.value
+    elif any_received:
+        po.status = PurchaseOrderStatus.PARTIALLY_RECEIVED.value
+
+    po.updated_at = datetime.now(timezone.utc)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="purchase_order.received",
+        aggregate_type="purchase_order",
+        aggregate_id=po.id,
+        payload={
+            "order_number": po.order_number,
+            "status": po.status,
+            "all_received": all_received,
+        },
+        actor_id=actor_id,
+    )
+    return po

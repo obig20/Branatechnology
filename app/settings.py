@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # Testing flag (set to "true" in test environments)
     testing: bool = False
 
+    # Feature Flags
+    inventory_enabled: bool = False
+
     # Session & Auth Settings
     session_idle_timeout_minutes: int = 60
     session_lifetime_hours: int = 12

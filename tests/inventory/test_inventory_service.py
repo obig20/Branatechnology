@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -27,6 +28,7 @@ from app.inventory.service import (
     create_invoice_with_items,
     create_product,
     create_product_category,
+    create_purchase_order,
     create_supplier,
     create_warehouse,
     dispatch_stock,
@@ -36,12 +38,13 @@ from app.inventory.service import (
     get_total_stock_on_hand,
     list_products,
     list_warehouses,
+    receive_purchase_order_items,
     receive_stock,
     record_damaged_stock,
     record_expired_stock,
     transfer_stock,
 )
-from app.kernel.enums import InvoiceState, StockMovementType
+from app.kernel.enums import InvoiceState, PurchaseOrderStatus, StockMovementType
 from app.kernel.models import Retailer, StockLevel, StockMovement
 from app.kernel.tenant import set_tenant
 
@@ -408,3 +411,105 @@ def test_integrated_invoicing_with_inventory_dispatch(db_session, tenant_a, reta
 
     # Verify inventory was automatically dispatched from the warehouse
     assert get_total_stock_on_hand(db_session, tenant_a.id, prod.id) == 90
+
+
+def test_purchase_order_lifecycle(db_session, tenant_a, owner_user_a):
+    set_tenant(db_session, tenant_a.id)
+
+    wh = create_warehouse(db_session, tenant_id=tenant_a.id, code="PO-WH", name="PO Main Depot")
+    sup = create_supplier(db_session, tenant_id=tenant_a.id, name="Sugar Factory Ltd", lead_time_days=5)
+    prod = create_product(
+        db_session,
+        tenant_id=tenant_a.id,
+        sku="SUGAR-50KG",
+        name="White Refined Sugar 50kg Bag",
+        selling_price_santim=800000,
+        cost_price_santim=650000,
+        base_uom="bag",
+    )
+
+    po = create_purchase_order(
+        db_session,
+        tenant_id=tenant_a.id,
+        supplier_id=sup.id,
+        warehouse_id=wh.id,
+        order_number="PO-2026-001",
+        items=[
+            {
+                "product_id": prod.id,
+                "quantity_ordered": 100,
+                "unit_cost_santim": 650000,
+            }
+        ],
+        actor_id=owner_user_a.id,
+    )
+
+    assert po.status == PurchaseOrderStatus.DRAFT.value
+    assert po.total_amount_santim == 65000000  # 650,000 ETB
+    assert len(po.items) == 1
+    assert po.items[0].quantity_received == 0
+
+    # Partial receipt: 40 bags arrive
+    po = receive_purchase_order_items(
+        db_session,
+        tenant_id=tenant_a.id,
+        purchase_order_id=po.id,
+        receipts=[{"po_item_id": po.items[0].id, "quantity_received": 40}],
+        actor_id=owner_user_a.id,
+    )
+    assert po.status == PurchaseOrderStatus.PARTIALLY_RECEIVED.value
+    assert po.items[0].quantity_received == 40
+    assert get_total_stock_on_hand(db_session, tenant_a.id, prod.id) == 40
+
+    # Final receipt: remaining 60 bags arrive
+    po = receive_purchase_order_items(
+        db_session,
+        tenant_id=tenant_a.id,
+        purchase_order_id=po.id,
+        receipts=[{"po_item_id": po.items[0].id, "quantity_received": 60}],
+        actor_id=owner_user_a.id,
+    )
+    assert po.status == PurchaseOrderStatus.RECEIVED.value
+    assert po.items[0].quantity_received == 100
+    assert get_total_stock_on_hand(db_session, tenant_a.id, prod.id) == 100
+
+
+def test_uom_custom_selling_price_override(db_session, tenant_a):
+    set_tenant(db_session, tenant_a.id)
+
+    prod = create_product(
+        db_session,
+        tenant_id=tenant_a.id,
+        sku="SOAP-BAR",
+        name="Laundry Soap Bar",
+        selling_price_santim=2500,  # 25 ETB per piece
+        cost_price_santim=1800,     # 18 ETB per piece
+        base_uom="piece",
+    )
+
+    # Box conversion with custom discounted wholesale selling price
+    conv = add_uom_conversion(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        uom_name="box",
+        multiplier_to_base=24.0,
+        barcode="600123456789",
+        selling_price_santim=55000,  # 550.00 ETB (instead of 24 * 25 = 600 ETB)
+    )
+
+    assert conv.id is not None
+    assert conv.uom_name == "box"
+    assert conv.multiplier_to_base == Decimal("24.0")
+    assert conv.selling_price_santim == 55000
+
+    # Test quantity conversion helper
+    qty_in_base = convert_quantity(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        quantity=5,
+        from_uom="box",
+        to_uom="piece",
+    )
+    assert qty_in_base == 120

@@ -11,6 +11,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
 from app.inventory.replenishment import (
     audit_physical_count,
@@ -23,9 +24,11 @@ from app.inventory.service import (
     create_product,
     create_supplier,
     create_warehouse,
+    dispatch_stock,
     get_total_stock_on_hand,
     receive_stock,
 )
+from app.kernel.models import ProductBatch
 from app.kernel.tenant import set_tenant
 
 
@@ -213,3 +216,114 @@ def test_physical_stock_count_audit(db_session, tenant_a, owner_user_a):
     # Verify database stock levels were auto-adjusted
     assert get_total_stock_on_hand(db_session, tenant_a.id, prod1.id) == 48
     assert get_total_stock_on_hand(db_session, tenant_a.id, prod2.id) == 32
+
+
+def test_physical_stock_count_without_auto_adjust(db_session, tenant_a, owner_user_a):
+    set_tenant(db_session, tenant_a.id)
+
+    wh = create_warehouse(db_session, tenant_id=tenant_a.id, code="AUDIT-NO-ADJ", name="Audit Warehouse")
+    prod = create_product(
+        db_session,
+        tenant_id=tenant_a.id,
+        sku="COUNT-TEST",
+        name="Count Test Item",
+        selling_price_santim=5000,
+        cost_price_santim=3000,
+    )
+    receive_stock(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        quantity=100,
+        unit_cost_santim=3000,
+    )
+
+    # Physical count shows 95 (shortage of 5), but auto_adjust=False
+    audit_res = audit_physical_count(
+        db_session,
+        tenant_id=tenant_a.id,
+        warehouse_id=wh.id,
+        count_records=[{"product_id": prod.id, "physical_quantity": 95}],
+        actor_id=owner_user_a.id,
+        auto_adjust=False,
+    )
+
+    assert audit_res["total_shortage_units"] == 5
+    assert audit_res["total_shortage_value_santim"] == 15000  # 5 * 3000
+
+    # Stock on hand must remain 100 unchanged because auto_adjust was False
+    assert get_total_stock_on_hand(db_session, tenant_a.id, prod.id) == 100
+
+
+def test_batch_quarantine_blocks_dispatch(db_session, tenant_a, owner_user_a):
+    set_tenant(db_session, tenant_a.id)
+
+    wh = create_warehouse(db_session, tenant_id=tenant_a.id, code="QUAR-WH", name="Quarantine Test WH")
+    prod = create_product(
+        db_session,
+        tenant_id=tenant_a.id,
+        sku="MED-01",
+        name="Antibiotic Capsule Box",
+        selling_price_santim=50000,
+        cost_price_santim=30000,
+        is_batch_tracked=True,
+    )
+
+    # Batch 1 expires earlier (in 10 days), but is quarantined
+    today = date.today()
+    receive_stock(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        quantity=10,
+        unit_cost_santim=30000,
+        batch_number="BATCH-QUARANTINED",
+        expiry_date=today + timedelta(days=10),
+        actor_id=owner_user_a.id,
+    )
+    # Quarantine batch 1
+    batch1 = db_session.execute(
+        select(ProductBatch).where(
+            ProductBatch.tenant_id == tenant_a.id,
+            ProductBatch.batch_number == "BATCH-QUARANTINED",
+        )
+    ).scalar_one()
+    batch1.is_quarantined = True
+    db_session.flush()
+
+    # Batch 2 expires later (in 30 days) and is healthy
+    receive_stock(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        quantity=15,
+        unit_cost_santim=30000,
+        batch_number="BATCH-HEALTHY",
+        expiry_date=today + timedelta(days=30),
+        actor_id=owner_user_a.id,
+    )
+
+    # Dispatch 5 units. FEFO should skip quarantined BATCH-QUARANTINED and pick BATCH-HEALTHY
+    mov = dispatch_stock(
+        db_session,
+        tenant_id=tenant_a.id,
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        quantity=5,
+        actor_id=owner_user_a.id,
+    )
+
+    assert mov.batch_id is not None
+    batch2 = db_session.execute(
+        select(ProductBatch).where(
+            ProductBatch.tenant_id == tenant_a.id,
+            ProductBatch.batch_number == "BATCH-HEALTHY",
+        )
+    ).scalar_one()
+    assert mov.batch_id == batch2.id
+    assert batch2.remaining_quantity == 10
+    # Batch 1 remaining quantity untouched
+    assert batch1.remaining_quantity == 10

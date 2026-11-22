@@ -18,7 +18,13 @@ from sqlalchemy.orm import Session
 
 from app.kernel.models import User
 from app.kernel.tenant import set_tenant
+from app.settings import settings
 from tests.conftest import authenticate_client
+
+
+@pytest.fixture(autouse=True)
+def enable_inventory_flag(monkeypatch):
+    monkeypatch.setattr("app.settings.settings.inventory_enabled", True)
 
 
 @pytest.fixture
@@ -170,3 +176,41 @@ def test_csv_product_import_api(auth_client: TestClient, tenant_a):
     assert prods[0]["sku"] == "IMP-002"
     assert prods[0]["selling_price_santim"] == 22000  # 220.00 ETB in santim!
     assert prods[0]["cost_price_santim"] == 16500     # 165.00 ETB in santim!
+
+
+def test_inventory_feature_flag_disabled_returns_404(auth_client: TestClient, monkeypatch):
+    monkeypatch.setattr("app.settings.settings.inventory_enabled", False)
+    res = auth_client.get("/api/v1/inventory/dashboard")
+    assert res.status_code == 404
+    assert "Inventory management is not enabled" in res.json()["detail"]
+
+    res_post = auth_client.post("/api/v1/inventory/warehouses", json={"code": "WH-X", "name": "Warehouse X"})
+    assert res_post.status_code == 404
+    assert "Inventory management is not enabled" in res_post.json()["detail"]
+
+
+def test_inventory_feature_flag_enabled_allows_access(auth_client: TestClient, monkeypatch):
+    monkeypatch.setattr("app.settings.settings.inventory_enabled", True)
+    res = auth_client.get("/api/v1/inventory/warehouses")
+    assert res.status_code == 200
+
+
+def test_csv_product_import_validation_and_error_handling(auth_client: TestClient, tenant_a, monkeypatch):
+    monkeypatch.setattr("app.settings.settings.inventory_enabled", True)
+    csv_data = (
+        "sku,name,selling_price_etb,cost_price_etb,base_uom,min_stock_level\n"
+        ",Missing SKU Product,100.00,70.00,pcs,5\n"
+        "VAL-001,Valid Test Product,150.00,100.00,pcs,10\n"
+        "VAL-002,Invalid Price Product,not_a_number,50.00,pcs,5\n"
+    )
+    csv_file = io.BytesIO(csv_data.encode("utf-8"))
+
+    res = auth_client.post(
+        "/api/v1/inventory/import/products",
+        files={"file": ("products_with_errors.csv", csv_file, "text/csv")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["imported_count"] == 1
+    assert data["failed_count"] == 2
+    assert len(data["errors"]) == 2

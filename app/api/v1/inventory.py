@@ -65,8 +65,22 @@ from app.inventory.service import (
 )
 from app.kernel.db import get_session
 from app.kernel.models import Product, StockLevel, StockMovement
+from app.settings import settings
 
-router = APIRouter(prefix="/inventory", tags=["inventory"])
+
+def require_inventory_enabled():
+    if not settings.inventory_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Inventory management is not enabled.",
+        )
+
+
+router = APIRouter(
+    prefix="/inventory",
+    tags=["inventory"],
+    dependencies=[Depends(require_inventory_enabled)],
+)
 
 
 # ---------------------------------------------------------------------------
