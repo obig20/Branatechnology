@@ -1032,9 +1032,18 @@ def create_invoice_with_items(
     actor_id: uuid.UUID | None = None,
 ) -> Invoice:
     """
-    Creates a commercial invoice along with itemized product lines.
-    Automatically calculates subtotals, COGS, and gross profit per line item.
-    If warehouse_id is specified, automatically performs inventory dispatch.
+    [UNUSED IN PRODUCTION / TEST UTILITY ONLY]
+    Creates a commercial invoice along with itemized product lines for test verification.
+    NOTE: Not wired to production web, PWA, or Telegram routes.
+
+    ARCHITECTURAL DIRECTIVE:
+    Future itemized invoice support in production MUST NOT use this standalone function.
+    Instead, future line-item support MUST extend `app.kernel.sales.record_credit_sale`
+    so that invoice creation preserves all critical financial invariants:
+      1. Canonical `invoice.created` event emission with sequence gap detection
+      2. Strict `due_date >= issued_date` domain validation
+      3. Void sale replacement (`replaces_invoice_id`) lifecycle rules
+      4. Single authoritative invoice creation entrypoint across all channels
     """
     if not items:
         raise ValueError("Invoice must contain at least one line item.")
