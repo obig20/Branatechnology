@@ -101,6 +101,28 @@ class MatchTier(str, Enum):
 class UserRole(str, Enum):
     OWNER = "owner"
     CASHIER = "cashier"
+    WAREHOUSE_MANAGER = "warehouse_manager"
+    ACCOUNTANT = "accountant"
+
+
+class StockMovementType(str, Enum):
+    RECEIPT = "receipt"                    # Supplier purchase receipt / factory delivery
+    SALE_DISPATCH = "sale_dispatch"        # Dispatched to customer against invoice
+    CUSTOMER_RETURN = "customer_return"    # Goods returned by customer
+    SUPPLIER_RETURN = "supplier_return"    # Goods returned to supplier
+    TRANSFER_OUT = "transfer_out"          # Transfer dispatched from source warehouse
+    TRANSFER_IN = "transfer_in"            # Transfer received at destination warehouse
+    DAMAGE = "damage"                      # Broken, spoiled, or damaged stock written off
+    EXPIRY = "expiry"                      # Expired stock written off
+    ADJUSTMENT = "adjustment"              # Physical audit count reconciliation adjustment
+
+
+class PurchaseOrderStatus(str, Enum):
+    DRAFT = "draft"
+    SUBMITTED = "submitted"
+    PARTIALLY_RECEIVED = "partially_received"
+    RECEIVED = "received"
+    CANCELLED = "cancelled"
 
 
 # ---------------------------------------------------------------------------

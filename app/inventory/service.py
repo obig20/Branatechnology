@@ -1,0 +1,1125 @@
+"""
+app/inventory/service.py
+
+Core domain services for the Business Control & Inventory Intelligence Platform.
+Enforces double-entry inventory ledger, deterministic Moving Weighted Average Cost,
+Row-Level Security, and append-only audit tracking.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.inventory.costing import (
+    calculate_gross_profit,
+    calculate_inventory_valuation,
+    calculate_moving_average_cost,
+)
+from app.inventory.exceptions import (
+    BatchExpiredError,
+    BatchNotFoundError,
+    DuplicateSKUError,
+    InsufficientStockError,
+    InvalidUOMError,
+    ProductNotFoundError,
+    StockAdjustmentForbiddenError,
+    WarehouseNotFoundError,
+)
+from app.kernel.enums import InvoiceState, StockMovementType
+from app.kernel.events import append_event
+from app.kernel.models import (
+    Invoice,
+    InvoiceItem,
+    Product,
+    ProductBatch,
+    ProductCategory,
+    ProductUOMConversion,
+    StockLevel,
+    StockMovement,
+    Supplier,
+    Warehouse,
+)
+
+
+# ---------------------------------------------------------------------------
+# Warehouse Management
+# ---------------------------------------------------------------------------
+def create_warehouse(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    code: str,
+    name: str,
+    location: str | None = None,
+    is_primary: bool = False,
+) -> Warehouse:
+    code = code.strip().upper()
+    name = name.strip()
+
+    if is_primary:
+        # Clear any existing primary warehouse for this tenant
+        existing_primaries = session.execute(
+            select(Warehouse).where(
+                Warehouse.tenant_id == tenant_id,
+                Warehouse.is_primary.is_(True),
+            )
+        ).scalars().all()
+        for wh in existing_primaries:
+            wh.is_primary = False
+
+    warehouse = Warehouse(
+        tenant_id=tenant_id,
+        code=code,
+        name=name,
+        location=location,
+        is_primary=is_primary,
+        is_active=True,
+    )
+    session.add(warehouse)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="warehouse.created",
+        aggregate_type="warehouse",
+        aggregate_id=warehouse.id,
+        payload={"code": code, "name": name, "is_primary": is_primary},
+    )
+    return warehouse
+
+
+def get_warehouse(session: Session, tenant_id: uuid.UUID, warehouse_id: uuid.UUID) -> Warehouse | None:
+    return session.execute(
+        select(Warehouse).where(
+            Warehouse.tenant_id == tenant_id,
+            Warehouse.id == warehouse_id,
+            Warehouse.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def get_primary_warehouse(session: Session, tenant_id: uuid.UUID) -> Warehouse | None:
+    wh = session.execute(
+        select(Warehouse).where(
+            Warehouse.tenant_id == tenant_id,
+            Warehouse.is_primary.is_(True),
+            Warehouse.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+    if not wh:
+        wh = session.execute(
+            select(Warehouse).where(
+                Warehouse.tenant_id == tenant_id,
+                Warehouse.is_active.is_(True),
+            ).order_by(Warehouse.created_at.asc())
+        ).scalars().first()
+    return wh
+
+
+def list_warehouses(session: Session, tenant_id: uuid.UUID, active_only: bool = True) -> list[Warehouse]:
+    stmt = select(Warehouse).where(Warehouse.tenant_id == tenant_id)
+    if active_only:
+        stmt = stmt.where(Warehouse.is_active.is_(True))
+    return list(session.execute(stmt.order_by(Warehouse.code.asc())).scalars().all())
+
+
+# ---------------------------------------------------------------------------
+# Categories & Suppliers
+# ---------------------------------------------------------------------------
+def create_product_category(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    name: str,
+    code: str | None = None,
+) -> ProductCategory:
+    category = ProductCategory(
+        tenant_id=tenant_id,
+        name=name.strip(),
+        code=code.strip().upper() if code else None,
+    )
+    session.add(category)
+    session.flush()
+    return category
+
+
+def list_product_categories(session: Session, tenant_id: uuid.UUID) -> list[ProductCategory]:
+    stmt = select(ProductCategory).where(ProductCategory.tenant_id == tenant_id).order_by(ProductCategory.name.asc())
+    return list(session.execute(stmt).scalars().all())
+
+
+def create_supplier(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    name: str,
+    phone: str | None = None,
+    tin_number: str | None = None,
+    lead_time_days: int = 7,
+    payment_terms_days: int = 0,
+) -> Supplier:
+    supplier = Supplier(
+        tenant_id=tenant_id,
+        name=name.strip(),
+        phone=phone.strip() if phone else None,
+        tin_number=tin_number.strip() if tin_number else None,
+        lead_time_days=max(1, lead_time_days),
+        payment_terms_days=max(0, payment_terms_days),
+        is_active=True,
+    )
+    session.add(supplier)
+    session.flush()
+    return supplier
+
+
+def list_suppliers(session: Session, tenant_id: uuid.UUID, active_only: bool = True) -> list[Supplier]:
+    stmt = select(Supplier).where(Supplier.tenant_id == tenant_id)
+    if active_only:
+        stmt = stmt.where(Supplier.is_active.is_(True))
+    return list(session.execute(stmt.order_by(Supplier.name.asc())).scalars().all())
+
+
+# ---------------------------------------------------------------------------
+# Product Catalog & Units of Measure
+# ---------------------------------------------------------------------------
+def create_product(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    sku: str,
+    name: str,
+    selling_price_santim: int,
+    cost_price_santim: int = 0,
+    base_uom: str = "piece",
+    category_id: uuid.UUID | None = None,
+    default_supplier_id: uuid.UUID | None = None,
+    barcode: str | None = None,
+    description: str | None = None,
+    min_stock_level: int = 0,
+    max_stock_level: int = 0,
+    is_batch_tracked: bool = False,
+) -> Product:
+    sku = sku.strip().upper()
+    existing = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.sku == sku)
+    ).scalar_one_or_none()
+    if existing:
+        raise DuplicateSKUError(f"A product with SKU '{sku}' already exists.")
+
+    product = Product(
+        tenant_id=tenant_id,
+        sku=sku,
+        name=name.strip(),
+        selling_price_santim=max(0, selling_price_santim),
+        cost_price_santim=max(0, cost_price_santim),
+        base_uom=base_uom.strip().lower() or "piece",
+        category_id=category_id,
+        default_supplier_id=default_supplier_id,
+        barcode=barcode.strip() if barcode else None,
+        description=description.strip() if description else None,
+        min_stock_level=max(0, min_stock_level),
+        max_stock_level=max(0, max_stock_level),
+        is_batch_tracked=is_batch_tracked,
+        is_active=True,
+    )
+    session.add(product)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="product.created",
+        aggregate_type="product",
+        aggregate_id=product.id,
+        payload={
+            "sku": sku,
+            "name": name,
+            "selling_price_santim": product.selling_price_santim,
+            "cost_price_santim": product.cost_price_santim,
+            "is_batch_tracked": is_batch_tracked,
+        },
+    )
+    return product
+
+
+def get_product(session: Session, tenant_id: uuid.UUID, product_id: uuid.UUID) -> Product | None:
+    return session.execute(
+        select(Product).where(
+            Product.tenant_id == tenant_id,
+            Product.id == product_id,
+            Product.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def get_product_by_sku(session: Session, tenant_id: uuid.UUID, sku: str) -> Product | None:
+    return session.execute(
+        select(Product).where(
+            Product.tenant_id == tenant_id,
+            Product.sku == sku.strip().upper(),
+            Product.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def get_product_by_barcode(session: Session, tenant_id: uuid.UUID, barcode: str) -> Product | None:
+    return session.execute(
+        select(Product).where(
+            Product.tenant_id == tenant_id,
+            Product.barcode == barcode.strip(),
+            Product.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def list_products(
+    session: Session,
+    tenant_id: uuid.UUID,
+    category_id: uuid.UUID | None = None,
+    search: str | None = None,
+    active_only: bool = True,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[Product]:
+    stmt = select(Product).where(Product.tenant_id == tenant_id)
+    if active_only:
+        stmt = stmt.where(Product.is_active.is_(True))
+    if category_id:
+        stmt = stmt.where(Product.category_id == category_id)
+    if search:
+        s = f"%{search.strip()}%"
+        stmt = stmt.where((Product.name.ilike(s)) | (Product.sku.ilike(s)) | (Product.barcode.ilike(s)))
+    stmt = stmt.order_by(Product.name.asc()).limit(limit).offset(offset)
+    return list(session.execute(stmt).scalars().all())
+
+
+def add_uom_conversion(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    uom_name: str,
+    multiplier_to_base: float | Decimal,
+    barcode: str | None = None,
+    selling_price_santim: int | None = None,
+) -> ProductUOMConversion:
+    conv = ProductUOMConversion(
+        tenant_id=tenant_id,
+        product_id=product_id,
+        uom_name=uom_name.strip().lower(),
+        multiplier_to_base=Decimal(str(multiplier_to_base)),
+        barcode=barcode.strip() if barcode else None,
+        selling_price_santim=selling_price_santim,
+    )
+    session.add(conv)
+    session.flush()
+    return conv
+
+
+def convert_quantity(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    quantity: int,
+    from_uom: str,
+    to_uom: str,
+) -> int:
+    from_uom = from_uom.strip().lower()
+    to_uom = to_uom.strip().lower()
+    if from_uom == to_uom:
+        return quantity
+
+    product = get_product(session, tenant_id, product_id)
+    if not product:
+        raise ProductNotFoundError()
+
+    base_uom = product.base_uom.lower()
+
+    # Step 1: convert from_uom to base_uom
+    if from_uom == base_uom:
+        base_qty = Decimal(quantity)
+    else:
+        conv_from = session.execute(
+            select(ProductUOMConversion).where(
+                ProductUOMConversion.tenant_id == tenant_id,
+                ProductUOMConversion.product_id == product_id,
+                ProductUOMConversion.uom_name == from_uom,
+            )
+        ).scalar_one_or_none()
+        if not conv_from:
+            raise InvalidUOMError(f"No conversion found from '{from_uom}' for product '{product.sku}'")
+        base_qty = Decimal(quantity) * conv_from.multiplier_to_base
+
+    # Step 2: convert base_uom to to_uom
+    if to_uom == base_uom:
+        return int(round(base_qty))
+
+    conv_to = session.execute(
+        select(ProductUOMConversion).where(
+            ProductUOMConversion.tenant_id == tenant_id,
+            ProductUOMConversion.product_id == product_id,
+            ProductUOMConversion.uom_name == to_uom,
+        )
+    ).scalar_one_or_none()
+    if not conv_to:
+        raise InvalidUOMError(f"No conversion found to '{to_uom}' for product '{product.sku}'")
+
+    target_qty = base_qty / conv_to.multiplier_to_base
+    return int(round(target_qty))
+
+
+# ---------------------------------------------------------------------------
+# Stock Levels & Batches
+# ---------------------------------------------------------------------------
+def get_or_create_stock_level(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    product_id: uuid.UUID,
+    for_update: bool = False,
+) -> StockLevel:
+    stmt = select(StockLevel).where(
+        StockLevel.tenant_id == tenant_id,
+        StockLevel.warehouse_id == warehouse_id,
+        StockLevel.product_id == product_id,
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+
+    sl = session.execute(stmt).scalar_one_or_none()
+    if sl is None:
+        sl = StockLevel(
+            tenant_id=tenant_id,
+            warehouse_id=warehouse_id,
+            product_id=product_id,
+            quantity_on_hand=0,
+            quantity_reserved=0,
+        )
+        session.add(sl)
+        session.flush()
+        if for_update:
+            sl = session.execute(
+                select(StockLevel)
+                .where(StockLevel.id == sl.id)
+                .with_for_update()
+            ).scalar_one()
+    return sl
+
+
+def get_total_stock_on_hand(
+    session: Session,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+) -> int:
+    total = session.execute(
+        select(func.coalesce(func.sum(StockLevel.quantity_on_hand), 0)).where(
+            StockLevel.tenant_id == tenant_id,
+            StockLevel.product_id == product_id,
+        )
+    ).scalar_one()
+    return int(total)
+
+
+def get_fefo_batch_for_dispatch(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    required_quantity: int,
+    allow_expired: bool = False,
+) -> ProductBatch | None:
+    """
+    First-Expiry-First-Out (FEFO): Picks earliest expiring batch with remaining quantity.
+    """
+    stmt = (
+        select(ProductBatch)
+        .where(
+            ProductBatch.tenant_id == tenant_id,
+            ProductBatch.product_id == product_id,
+            ProductBatch.remaining_quantity > 0,
+            ProductBatch.is_quarantined.is_(False),
+        )
+        .order_by(
+            ProductBatch.expiry_date.asc().nulls_last(),
+            ProductBatch.created_at.asc(),
+        )
+        .with_for_update()
+    )
+    batches = session.execute(stmt).scalars().all()
+    today = date.today()
+    for batch in batches:
+        if not allow_expired and batch.expiry_date and batch.expiry_date < today:
+            continue
+        return batch
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Double-Entry Ledger Movement Operations
+# ---------------------------------------------------------------------------
+def receive_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    quantity: int,
+    unit_cost_santim: int,
+    batch_number: str | None = None,
+    manufactured_date: date | None = None,
+    expiry_date: date | None = None,
+    supplier_id: uuid.UUID | None = None,
+    reference_id: str | None = None,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> StockMovement:
+    if quantity <= 0:
+        raise ValueError("Receipt quantity must be strictly positive.")
+    if unit_cost_santim < 0:
+        raise ValueError("Unit cost cannot be negative.")
+
+    # 1. Lock product row to serialize cost updates
+    product = session.execute(
+        select(Product)
+        .where(Product.tenant_id == tenant_id, Product.id == product_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    # 2. Lock warehouse stock level
+    stock_level = get_or_create_stock_level(
+        session,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        for_update=True,
+    )
+
+    # 3. Handle batch tracking
+    batch: ProductBatch | None = None
+    if batch_number or product.is_batch_tracked:
+        b_num = (batch_number or f"BATCH-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}").strip().upper()
+        batch = session.execute(
+            select(ProductBatch).where(
+                ProductBatch.tenant_id == tenant_id,
+                ProductBatch.product_id == product_id,
+                ProductBatch.batch_number == b_num,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        if batch is None:
+            batch = ProductBatch(
+                tenant_id=tenant_id,
+                product_id=product_id,
+                supplier_id=supplier_id,
+                batch_number=b_num,
+                manufactured_date=manufactured_date,
+                expiry_date=expiry_date,
+                initial_quantity=quantity,
+                remaining_quantity=quantity,
+                unit_cost_santim=unit_cost_santim,
+            )
+            session.add(batch)
+            session.flush()
+        else:
+            batch.remaining_quantity += quantity
+            batch.unit_cost_santim = unit_cost_santim
+
+    # 4. Calculate Moving Weighted Average Cost (WAC) across all tenant inventory
+    current_total_stock = get_total_stock_on_hand(session, tenant_id, product_id)
+    new_cost_price = calculate_moving_average_cost(
+        current_qty=current_total_stock,
+        current_cost_santim=product.cost_price_santim,
+        receipt_qty=quantity,
+        receipt_cost_santim=unit_cost_santim,
+    )
+    product.cost_price_santim = new_cost_price
+    product.updated_at = datetime.now(timezone.utc)
+
+    # 5. Increment stock level
+    stock_level.quantity_on_hand += quantity
+    stock_level.updated_at = datetime.now(timezone.utc)
+
+    # 6. Record append-only StockMovement
+    movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.RECEIPT.value,
+        product_id=product_id,
+        batch_id=batch.id if batch else None,
+        destination_warehouse_id=warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=quantity * unit_cost_santim,
+        reference_type="PURCHASE_RECEIPT",
+        reference_id=reference_id,
+        reason=reason,
+        actor_id=actor_id,
+    )
+    session.add(movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.received",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "warehouse_id": str(warehouse_id),
+            "quantity": quantity,
+            "unit_cost_santim": unit_cost_santim,
+            "new_cost_price_santim": new_cost_price,
+            "stock_on_hand": stock_level.quantity_on_hand,
+            "movement_id": str(movement.id),
+        },
+        actor_id=actor_id,
+    )
+    return movement
+
+
+def dispatch_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    quantity: int,
+    invoice_id: uuid.UUID | None = None,
+    batch_id: uuid.UUID | None = None,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> StockMovement:
+    if quantity <= 0:
+        raise ValueError("Dispatch quantity must be strictly positive.")
+
+    product = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    stock_level = get_or_create_stock_level(
+        session,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        for_update=True,
+    )
+
+    if stock_level.quantity_on_hand < quantity:
+        raise InsufficientStockError(
+            f"Insufficient stock for '{product.name}' in warehouse. "
+            f"Requested: {quantity}, Available: {stock_level.quantity_on_hand}."
+        )
+
+    # Batch resolution
+    batch: ProductBatch | None = None
+    if batch_id:
+        batch = session.execute(
+            select(ProductBatch)
+            .where(ProductBatch.tenant_id == tenant_id, ProductBatch.id == batch_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if not batch:
+            raise BatchNotFoundError()
+        if batch.expiry_date and batch.expiry_date < date.today():
+            raise BatchExpiredError(f"Batch {batch.batch_number} expired on {batch.expiry_date}.")
+        batch.remaining_quantity = max(0, batch.remaining_quantity - quantity)
+    elif product.is_batch_tracked:
+        batch = get_fefo_batch_for_dispatch(session, tenant_id=tenant_id, product_id=product_id, required_quantity=quantity)
+        if batch:
+            batch.remaining_quantity = max(0, batch.remaining_quantity - quantity)
+
+    # Decrement on hand
+    stock_level.quantity_on_hand -= quantity
+    stock_level.updated_at = datetime.now(timezone.utc)
+
+    # Frozen COGS at sale time
+    unit_cost_santim = product.cost_price_santim
+    total_cost_santim = quantity * unit_cost_santim
+
+    movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.SALE_DISPATCH.value,
+        product_id=product_id,
+        batch_id=batch.id if batch else None,
+        source_warehouse_id=warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=total_cost_santim,
+        reference_type="INVOICE" if invoice_id else "DISPATCH",
+        reference_id=str(invoice_id) if invoice_id else None,
+        reason=reason,
+        actor_id=actor_id,
+    )
+    session.add(movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.dispatched",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "warehouse_id": str(warehouse_id),
+            "quantity": quantity,
+            "unit_cost_santim": unit_cost_santim,
+            "remaining_on_hand": stock_level.quantity_on_hand,
+            "movement_id": str(movement.id),
+        },
+        actor_id=actor_id,
+    )
+    return movement
+
+
+def transfer_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    source_warehouse_id: uuid.UUID,
+    dest_warehouse_id: uuid.UUID,
+    quantity: int,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> tuple[StockMovement, StockMovement]:
+    if quantity <= 0:
+        raise ValueError("Transfer quantity must be strictly positive.")
+    if source_warehouse_id == dest_warehouse_id:
+        raise ValueError("Source and destination warehouses cannot be the same.")
+
+    product = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    # Deadlock prevention: sort warehouse UUIDs deterministically before acquiring locks
+    sorted_wh_ids = sorted([source_warehouse_id, dest_warehouse_id])
+    levels = {}
+    for wh_id in sorted_wh_ids:
+        levels[wh_id] = get_or_create_stock_level(
+            session,
+            tenant_id=tenant_id,
+            warehouse_id=wh_id,
+            product_id=product_id,
+            for_update=True,
+        )
+
+    src_level = levels[source_warehouse_id]
+    dest_level = levels[dest_warehouse_id]
+
+    if src_level.quantity_on_hand < quantity:
+        raise InsufficientStockError(
+            f"Cannot transfer {quantity} units: source warehouse only has {src_level.quantity_on_hand} available."
+        )
+
+    src_level.quantity_on_hand -= quantity
+    dest_level.quantity_on_hand += quantity
+    src_level.updated_at = datetime.now(timezone.utc)
+    dest_level.updated_at = datetime.now(timezone.utc)
+
+    unit_cost_santim = product.cost_price_santim
+    ref_id = f"TRF-{uuid.uuid4().hex[:12].upper()}"
+
+    # Double entry: Outbound movement from source
+    out_movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.TRANSFER_OUT.value,
+        product_id=product_id,
+        source_warehouse_id=source_warehouse_id,
+        destination_warehouse_id=dest_warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=quantity * unit_cost_santim,
+        reference_type="TRANSFER",
+        reference_id=ref_id,
+        reason=reason,
+        actor_id=actor_id,
+    )
+    # Double entry: Inbound movement to destination
+    in_movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.TRANSFER_IN.value,
+        product_id=product_id,
+        source_warehouse_id=source_warehouse_id,
+        destination_warehouse_id=dest_warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=quantity * unit_cost_santim,
+        reference_type="TRANSFER",
+        reference_id=ref_id,
+        reason=reason,
+        actor_id=actor_id,
+    )
+    session.add(out_movement)
+    session.add(in_movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.transferred",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "source_warehouse_id": str(source_warehouse_id),
+            "dest_warehouse_id": str(dest_warehouse_id),
+            "quantity": quantity,
+            "transfer_ref": ref_id,
+        },
+        actor_id=actor_id,
+    )
+    return out_movement, in_movement
+
+
+def adjust_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    physical_quantity: int,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> StockMovement | None:
+    if physical_quantity < 0:
+        raise ValueError("Physical quantity count cannot be negative.")
+    if not reason or not reason.strip():
+        raise StockAdjustmentForbiddenError("Stock adjustment requires an explicit, audited reason.")
+
+    product = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    stock_level = get_or_create_stock_level(
+        session,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        for_update=True,
+    )
+
+    diff = physical_quantity - stock_level.quantity_on_hand
+    if diff == 0:
+        return None
+
+    stock_level.quantity_on_hand = physical_quantity
+    stock_level.updated_at = datetime.now(timezone.utc)
+
+    unit_cost_santim = product.cost_price_santim
+    qty = abs(diff)
+
+    movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.ADJUSTMENT.value,
+        product_id=product_id,
+        source_warehouse_id=warehouse_id if diff < 0 else None,
+        destination_warehouse_id=warehouse_id if diff > 0 else None,
+        quantity=qty,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=qty * unit_cost_santim,
+        reference_type="STOCK_AUDIT",
+        reason=reason.strip(),
+        actor_id=actor_id,
+    )
+    session.add(movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.adjusted",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "warehouse_id": str(warehouse_id),
+            "physical_quantity": physical_quantity,
+            "discrepancy": diff,
+            "reason": reason,
+        },
+        actor_id=actor_id,
+    )
+    return movement
+
+
+def record_damaged_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    quantity: int,
+    batch_id: uuid.UUID | None = None,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> StockMovement:
+    if quantity <= 0:
+        raise ValueError("Damaged stock quantity must be strictly positive.")
+    if not reason or not reason.strip():
+        raise StockAdjustmentForbiddenError("Recording damaged stock requires a descriptive reason.")
+
+    product = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    stock_level = get_or_create_stock_level(
+        session,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        for_update=True,
+    )
+
+    if stock_level.quantity_on_hand < quantity:
+        raise InsufficientStockError(
+            f"Cannot write off {quantity} units: only {stock_level.quantity_on_hand} on hand."
+        )
+
+    if batch_id:
+        batch = session.execute(
+            select(ProductBatch)
+            .where(ProductBatch.tenant_id == tenant_id, ProductBatch.id == batch_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if batch:
+            batch.remaining_quantity = max(0, batch.remaining_quantity - quantity)
+
+    stock_level.quantity_on_hand -= quantity
+    stock_level.updated_at = datetime.now(timezone.utc)
+
+    unit_cost_santim = product.cost_price_santim
+    movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.DAMAGE.value,
+        product_id=product_id,
+        batch_id=batch_id,
+        source_warehouse_id=warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=quantity * unit_cost_santim,
+        reference_type="DAMAGE_WRITE_OFF",
+        reason=reason.strip(),
+        actor_id=actor_id,
+    )
+    session.add(movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.damaged",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "warehouse_id": str(warehouse_id),
+            "quantity": quantity,
+            "loss_value_santim": quantity * unit_cost_santim,
+            "reason": reason,
+        },
+        actor_id=actor_id,
+    )
+    return movement
+
+
+def record_expired_stock(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    warehouse_id: uuid.UUID,
+    quantity: int,
+    batch_id: uuid.UUID | None = None,
+    actor_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> StockMovement:
+    if quantity <= 0:
+        raise ValueError("Expired stock quantity must be strictly positive.")
+
+    product = session.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if not product:
+        raise ProductNotFoundError()
+
+    stock_level = get_or_create_stock_level(
+        session,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        for_update=True,
+    )
+
+    if stock_level.quantity_on_hand < quantity:
+        raise InsufficientStockError(
+            f"Cannot write off {quantity} units: only {stock_level.quantity_on_hand} on hand."
+        )
+
+    if batch_id:
+        batch = session.execute(
+            select(ProductBatch)
+            .where(ProductBatch.tenant_id == tenant_id, ProductBatch.id == batch_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if batch:
+            batch.remaining_quantity = max(0, batch.remaining_quantity - quantity)
+            batch.is_quarantined = True
+
+    stock_level.quantity_on_hand -= quantity
+    stock_level.updated_at = datetime.now(timezone.utc)
+
+    unit_cost_santim = product.cost_price_santim
+    movement = StockMovement(
+        tenant_id=tenant_id,
+        movement_type=StockMovementType.EXPIRY.value,
+        product_id=product_id,
+        batch_id=batch_id,
+        source_warehouse_id=warehouse_id,
+        quantity=quantity,
+        unit_cost_santim=unit_cost_santim,
+        total_cost_santim=quantity * unit_cost_santim,
+        reference_type="EXPIRY_WRITE_OFF",
+        reason=reason.strip() if reason else "Expired goods write-off",
+        actor_id=actor_id,
+    )
+    session.add(movement)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.expired",
+        aggregate_type="product",
+        aggregate_id=product_id,
+        payload={
+            "warehouse_id": str(warehouse_id),
+            "quantity": quantity,
+            "loss_value_santim": quantity * unit_cost_santim,
+        },
+        actor_id=actor_id,
+    )
+    return movement
+
+
+# ---------------------------------------------------------------------------
+# Integrated Invoicing with Inventory Line Items & Automatic Dispatch
+# ---------------------------------------------------------------------------
+def create_invoice_with_items(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    retailer_id: uuid.UUID,
+    invoice_number: str,
+    items: list[dict],
+    issued_date: date,
+    due_date: date | None = None,
+    warehouse_id: uuid.UUID | None = None,
+    actor_id: uuid.UUID | None = None,
+) -> Invoice:
+    """
+    Creates a commercial invoice along with itemized product lines.
+    Automatically calculates subtotals, COGS, and gross profit per line item.
+    If warehouse_id is specified, automatically performs inventory dispatch.
+    """
+    if not items:
+        raise ValueError("Invoice must contain at least one line item.")
+
+    # Calculate line items and total amount
+    total_amount_santim = 0
+    invoice_item_records: list[InvoiceItem] = []
+
+    # First pass: validate products and calculate amounts
+    for item in items:
+        prod_id = item["product_id"]
+        product = session.execute(
+            select(Product).where(Product.tenant_id == tenant_id, Product.id == prod_id)
+        ).scalar_one_or_none()
+        if not product:
+            raise ProductNotFoundError(f"Product {prod_id} not found.")
+
+        qty = int(item["quantity"])
+        if qty <= 0:
+            raise ValueError(f"Quantity for product {product.name} must be positive.")
+
+        unit_price = int(item.get("unit_price_santim", product.selling_price_santim))
+        subtotal = qty * unit_price
+        cogs = qty * product.cost_price_santim
+        gross_profit = calculate_gross_profit(subtotal, cogs)
+        total_amount_santim += subtotal
+
+        inv_item = InvoiceItem(
+            tenant_id=tenant_id,
+            product_id=prod_id,
+            batch_id=item.get("batch_id"),
+            quantity=qty,
+            uom=item.get("uom", product.base_uom),
+            unit_price_santim=unit_price,
+            unit_cost_santim=product.cost_price_santim,
+            subtotal_santim=subtotal,
+            gross_profit_santim=gross_profit,
+        )
+        invoice_item_records.append(inv_item)
+
+    # Create Invoice header
+    invoice = Invoice(
+        tenant_id=tenant_id,
+        invoice_number=invoice_number.strip(),
+        retailer_id=retailer_id,
+        amount_santim=total_amount_santim,
+        issued_date=issued_date,
+        due_date=due_date or issued_date,
+        state=InvoiceState.OPEN,
+        created_at=datetime.now(timezone.utc),
+        created_by=actor_id,
+    )
+    session.add(invoice)
+    session.flush()
+
+    # Link items and optionally dispatch stock
+    for inv_item in invoice_item_records:
+        inv_item.invoice_id = invoice.id
+        session.add(inv_item)
+
+        if warehouse_id:
+            dispatch_stock(
+                session,
+                tenant_id=tenant_id,
+                product_id=inv_item.product_id,
+                warehouse_id=warehouse_id,
+                quantity=inv_item.quantity,
+                invoice_id=invoice.id,
+                batch_id=inv_item.batch_id,
+                actor_id=actor_id,
+                reason=f"Sale Invoice #{invoice.invoice_number}",
+            )
+
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="invoice.created_with_inventory",
+        aggregate_type="invoice",
+        aggregate_id=invoice.id,
+        payload={
+            "invoice_number": invoice.invoice_number,
+            "total_amount_santim": total_amount_santim,
+            "items_count": len(invoice_item_records),
+            "dispatched_from_warehouse": str(warehouse_id) if warehouse_id else None,
+        },
+        actor_id=actor_id,
+    )
+    return invoice

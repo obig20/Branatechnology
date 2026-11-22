@@ -80,21 +80,22 @@ class TestStage2SecurityHardening:
         pattern = re.compile(re.escape(retired_secret))
 
         violations = []
-        for ext in (".py", ".html", ".js", ".md", ".json", ".txt"):
-            for file_path in repo_root.rglob(f"*{ext}"):
-                if (
-                    ".git" in file_path.parts
-                    or ".venv" in file_path.parts
-                    or "__pycache__" in file_path.parts
-                    or file_path.resolve() == pathlib.Path(__file__).resolve()
-                ):
-                    continue
-                try:
-                    content = file_path.read_text(encoding="utf-8", errors="ignore")
-                    if pattern.search(content):
-                        violations.append(str(file_path.relative_to(repo_root)))
-                except Exception:
-                    pass
+        target_exts = {".py", ".html", ".js", ".md", ".json", ".txt"}
+        this_file = pathlib.Path(__file__).resolve()
+        for root, dirs, files in os.walk(repo_root):
+            dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules", ".pytest_cache")]
+            for f in files:
+                ext = os.path.splitext(f)[1]
+                if ext in target_exts:
+                    file_path = pathlib.Path(root) / f
+                    if file_path.resolve() == this_file:
+                        continue
+                    try:
+                        content = file_path.read_text(encoding="utf-8", errors="ignore")
+                        if pattern.search(content):
+                            violations.append(str(file_path.relative_to(repo_root)))
+                    except Exception:
+                        pass
 
         assert not violations, f"Found retired password constant in: {violations}"
 
