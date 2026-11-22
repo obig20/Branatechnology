@@ -301,13 +301,14 @@ def add_warehouse(
             location=data.location,
             is_primary=data.is_primary,
         )
-        session.commit()
-        return {
+        res = {
             "id": str(wh.id),
             "code": wh.code,
             "name": wh.name,
             "is_primary": wh.is_primary,
         }
+        session.commit()
+        return res
     except Exception as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -350,8 +351,9 @@ def add_supplier(
             lead_time_days=data.lead_time_days,
             payment_terms_days=data.payment_terms_days,
         )
+        res = {"id": str(sup.id), "name": sup.name}
         session.commit()
-        return {"id": str(sup.id), "name": sup.name}
+        return res
     except Exception as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -381,8 +383,9 @@ def add_category(
             name=data.name,
             code=data.code,
         )
+        res = {"id": str(cat.id), "name": cat.name, "code": cat.code}
         session.commit()
-        return {"id": str(cat.id), "name": cat.name, "code": cat.code}
+        return res
     except Exception as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -457,14 +460,15 @@ def add_product(
             max_stock_level=data.max_stock_level,
             is_batch_tracked=data.is_batch_tracked,
         )
-        session.commit()
-        return {
+        res = {
             "id": str(prod.id),
             "sku": prod.sku,
             "name": prod.name,
             "selling_price_santim": prod.selling_price_santim,
             "cost_price_santim": prod.cost_price_santim,
         }
+        session.commit()
+        return res
     except DuplicateSKUError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
@@ -497,14 +501,15 @@ def receive_goods(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "movement_id": str(mov.id),
             "movement_type": mov.movement_type,
             "quantity": mov.quantity,
             "unit_cost_santim": mov.unit_cost_santim,
             "total_cost_santim": mov.total_cost_santim,
         }
+        session.commit()
+        return res
     except InventoryError as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -528,14 +533,15 @@ def dispatch_goods(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "movement_id": str(mov.id),
             "movement_type": mov.movement_type,
             "quantity": mov.quantity,
             "unit_cost_santim": mov.unit_cost_santim,
             "total_cost_santim": mov.total_cost_santim,
         }
+        session.commit()
+        return res
     except InsufficientStockError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
@@ -561,12 +567,13 @@ def transfer_goods(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "outbound_movement_id": str(out_mov.id),
             "inbound_movement_id": str(in_mov.id),
             "quantity": data.quantity,
         }
+        session.commit()
+        return res
     except InsufficientStockError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
@@ -591,12 +598,13 @@ def adjust_inventory_count(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "status": "adjusted",
             "movement_id": str(mov.id) if mov else None,
             "adjusted_quantity": data.physical_quantity,
         }
+        session.commit()
+        return res
     except StockAdjustmentForbiddenError as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -622,12 +630,13 @@ def write_off_damage(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "movement_id": str(mov.id),
             "quantity": mov.quantity,
             "loss_value_santim": mov.total_cost_santim,
         }
+        session.commit()
+        return res
     except InsufficientStockError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
@@ -653,12 +662,13 @@ def write_off_expiry(
             actor_id=principal.user.id,
             reason=data.reason,
         )
-        session.commit()
-        return {
+        res = {
             "movement_id": str(mov.id),
             "quantity": mov.quantity,
             "loss_value_santim": mov.total_cost_santim,
         }
+        session.commit()
+        return res
     except InsufficientStockError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
