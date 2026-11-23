@@ -58,6 +58,8 @@ from app.kernel.models import (
 )
 from app.kernel.persistent_rate_limit import (
     check_persistent_rate_limit,
+    is_account_locked_for_request,
+    lock_user_globally,
     record_failed_login,
     record_successful_login,
 )
@@ -663,6 +665,82 @@ class TestPersistentRateLimitingAndLockout:
         )
         assert res_owner_web.status_code == 303
         assert "session=" in res_owner_web.headers.get("set-cookie", "")
+
+    def test_attacker_ip_failed_logins_never_activate_global_user_lockout(
+        self,
+        client: TestClient,
+        db_session: Session,
+        owner_user_a: User,
+    ):
+        """
+        Prove that failed logins from an attacker IP:
+        1. Only populate login:account_ip:{user_id}:{attacker_ip}.
+        2. NEVER write or activate lockout:user:{user_id}.
+        3. Never lock out legitimate requests from other IP addresses.
+        4. Global lockout:user:{user_id} is activated strictly via explicit admin/quarantine action.
+        """
+        owner_user_a.password_hash = hash_password("SecretOwnerPass123!")
+        owner_user_a.failed_login_attempts = 0
+        owner_user_a.locked_until = None
+        db_session.commit()
+
+        attacker_ip = "198.51.100.222"
+        legit_ip = "192.168.1.88"
+
+        # Attacker submits 15 failed logins
+        for _ in range(15):
+            client.post(
+                "/api/v1/auth/login",
+                json={"identifier": owner_user_a.email, "password": "BadPassword123!"},
+                headers={"X-Forwarded-For": attacker_ip},
+            )
+
+        db_session.expire_all()
+
+        # 1. Assert lockout:user:{id} is NOT activated in the database
+        global_bucket = db_session.get(RateLimitBucket, f"lockout:user:{owner_user_a.id}")
+        assert global_bucket is None, "Failed logins from attacker IP improperly created global user lockout bucket!"
+
+        # 2. Assert attacker IP bucket is locked
+        attacker_bucket = db_session.get(RateLimitBucket, f"login:account_ip:{owner_user_a.id}:{attacker_ip}")
+        assert attacker_bucket is not None
+        assert attacker_bucket.locked_until is not None
+        assert attacker_bucket.locked_until > datetime.now(timezone.utc)
+
+        # 3. Assert is_account_locked_for_request is False for legitimate IP
+        assert not is_account_locked_for_request(
+            db_session,
+            user_id=owner_user_a.id,
+            client_ip=legit_ip,
+            user_locked_until=owner_user_a.locked_until,
+            failed_login_attempts=owner_user_a.failed_login_attempts,
+        )
+
+        # 4. Legitimate owner on legit_ip authenticates with HTTP 200
+        res_legit = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": owner_user_a.email, "password": "SecretOwnerPass123!"},
+            headers={"X-Forwarded-For": legit_ip},
+        )
+        assert res_legit.status_code == 200
+        assert res_legit.json()["ok"] is True
+
+        # 5. Only explicit lock_user_globally activates lockout:user:{id} and locks all IPs
+        lock_user_globally(db_session, user_id=owner_user_a.id, duration_minutes=30)
+        db_session.commit()
+
+        global_bucket_after = db_session.get(RateLimitBucket, f"lockout:user:{owner_user_a.id}")
+        assert global_bucket_after is not None
+        assert global_bucket_after.locked_until is not None
+
+        # Now legitimate IP is also locked because of explicit global lockout
+        assert is_account_locked_for_request(
+            db_session,
+            user_id=owner_user_a.id,
+            client_ip=legit_ip,
+            user_locked_until=owner_user_a.locked_until,
+            failed_login_attempts=owner_user_a.failed_login_attempts,
+        )
 
     def test_rate_limit_bucket_stored_in_postgres(
         self,

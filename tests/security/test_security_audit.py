@@ -385,6 +385,29 @@ class TestTokenAndRateLimiterSecurity:
         with pytest.raises(RateLimitExceededError):
             check_persistent_rate_limit(db_session, key=key, max_requests=5, window_seconds=60)
 
+    def test_confirmation_endpoint_returns_429_when_rate_limited(self, client: TestClient):
+        """
+        Endpoint-level test: Public confirmation endpoint (/confirm-balance/{raw_token})
+        enforces persistent IP rate limiting. After exceeding 15 requests, it returns HTTP 429.
+        """
+        test_ip = f"198.51.100.{uuid.uuid4().hex[:2]}"
+        headers = {"X-Forwarded-For": test_ip}
+
+        # 1. First 15 requests return token error (400), not rate limited
+        for _ in range(15):
+            res = client.get("/confirm-balance/non-existent-token", headers=headers)
+            assert res.status_code == 400
+
+        # 2. 16th request from the same IP must return HTTP 429 Too Many Requests
+        res_429 = client.get("/confirm-balance/non-existent-token", headers=headers)
+        assert res_429.status_code == 429
+        assert "rate limit exceeded" in res_429.json()["detail"].lower() or "too many" in res_429.json()["detail"].lower()
+
+        # 3. Verify a different IP is NOT limited (IP isolation on confirmation endpoint)
+        other_ip = f"198.51.100.{uuid.uuid4().hex[:2]}"
+        res_other = client.get("/confirm-balance/non-existent-token", headers={"X-Forwarded-For": other_ip})
+        assert res_other.status_code == 400
+
 
 # ===========================================================================
 # 5. Security Headers & Health Check Audit

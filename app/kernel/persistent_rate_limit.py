@@ -71,6 +71,45 @@ def is_account_locked_for_request(
     return False
 
 
+def lock_user_globally(
+    session: Session,
+    *,
+    user_id: uuid.UUID,
+    duration_minutes: int = 60,
+) -> None:
+    """
+    Explicitly activate a global account lockout across ALL IP addresses.
+    This writes to the dedicated key `lockout:user:{user_id}` in RateLimitBucket
+    and updates the User model's locked_until field.
+    This is activated ONLY for administrative account quarantine or explicit admin lockouts.
+    Failed logins from an external attacker IP NEVER activate `lockout:user:{id}`;
+    failed logins activate ONLY `login:account_ip:{user_id}:{client_ip}` (SEC-05).
+    """
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(minutes=duration_minutes)
+
+    key = f"lockout:user:{user_id}"
+    bucket = session.get(RateLimitBucket, key)
+    if not bucket:
+        bucket = RateLimitBucket(
+            key=key,
+            attempts=1,
+            first_attempt_at=now,
+            last_attempt_at=now,
+            locked_until=until,
+        )
+        session.add(bucket)
+    else:
+        bucket.locked_until = until
+        bucket.last_attempt_at = now
+
+    user = session.get(User, user_id)
+    if user:
+        user.locked_until = until
+
+    session.flush()
+
+
 def check_persistent_rate_limit(
     session: Session,
     *,
