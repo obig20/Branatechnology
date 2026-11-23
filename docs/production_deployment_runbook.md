@@ -107,24 +107,44 @@ sudo ufw enable
 ## 3. PostgreSQL 16 Database Configuration & Security Hardening
 
 ### Step 3.1: Provision Database Roles & Permissions
-Connect to PostgreSQL as administrative `postgres` user:
+Provision database roles dynamically using secure passwords from environment variables:
 ```bash
-sudo -u postgres psql
-```
+# Set role passwords securely via environment variables:
+export APP_ROLE_PASSWORD="${DB_PASSWORD:-$(python3.12 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
+export BACKUP_ROLE_PASSWORD="${BACKUP_DB_PASSWORD:-$(python3.12 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
+export AUTH_LOOKUP_ROLE_PASSWORD="${AUTH_LOOKUP_PASSWORD:-$(python3.12 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
 
-Execute the hardened role-segregation script:
-```sql
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<-EOSQL
 -- 1. Create unprivileged application role (NOBYPASSRLS)
-CREATE ROLE app WITH LOGIN PASSWORD 'YOUR_STRONG_APP_PASSWORD_HERE' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'app') THEN
+        CREATE ROLE app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+    ALTER ROLE app WITH PASSWORD '${APP_ROLE_PASSWORD}';
+END \$\$;
 
 -- 2. Create dedicated backup role (BYPASSRLS, read-only)
-CREATE ROLE backup_role WITH LOGIN PASSWORD 'YOUR_STRONG_BACKUP_PASSWORD_HERE' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'backup_role') THEN
+        CREATE ROLE backup_role WITH LOGIN BYPASSRLS;
+    END IF;
+    ALTER ROLE backup_role WITH PASSWORD '${BACKUP_ROLE_PASSWORD}';
+END \$\$;
 
 -- 3. Create dedicated pre-auth lookup role
-CREATE ROLE auth_lookup_role WITH LOGIN PASSWORD 'YOUR_STRONG_AUTH_LOOKUP_PASSWORD_HERE' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'auth_lookup_role') THEN
+        CREATE ROLE auth_lookup_role WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+    ALTER ROLE auth_lookup_role WITH PASSWORD '${AUTH_LOOKUP_ROLE_PASSWORD}';
+END \$\$;
 
 -- 4. Create production database owned by postgres
-CREATE DATABASE dailyclose OWNER postgres;
+SELECT 'CREATE DATABASE dailyclose OWNER postgres'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'dailyclose')\gexec
 
 -- 5. Grant access privileges
 \c dailyclose
@@ -136,8 +156,7 @@ GRANT CONNECT ON DATABASE dailyclose TO auth_lookup_role;
 GRANT USAGE ON SCHEMA public TO app;
 GRANT USAGE ON SCHEMA public TO backup_role;
 GRANT USAGE ON SCHEMA public TO auth_lookup_role;
-
-\q
+EOSQL
 ```
 
 ---
@@ -165,6 +184,10 @@ LOG_LEVEL=INFO
 
 # Application Database Connection (app role, RLS enforced)
 DATABASE_URL=postgresql+psycopg://app:YOUR_STRONG_APP_PASSWORD_HERE@localhost:5432/dailyclose
+
+# Backup Database Configuration (backup_role, BYPASSRLS for encrypted dumps)
+BACKUP_DB_USER=backup_role
+BACKUP_DB_PASSWORD=YOUR_STRONG_BACKUP_PASSWORD_HERE
 
 # Migration Database Connection (postgres superuser)
 DATABASE_MIGRATION_URL=postgresql+psycopg://postgres:YOUR_SUPERUSER_PASSWORD_HERE@localhost:5432/dailyclose

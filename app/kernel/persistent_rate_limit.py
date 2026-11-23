@@ -21,6 +21,56 @@ class RateLimitExceededError(Exception):
     """Raised when rate limit is exceeded or resource is locked out."""
 
 
+def is_account_locked_for_request(
+    session: Session,
+    *,
+    user_id: uuid.UUID,
+    client_ip: str,
+    user_locked_until: datetime | None,
+    failed_login_attempts: int,
+) -> bool:
+    """
+    Evaluate whether a login request for a user from client_ip is locked out.
+    Reconciles SEC-05 (per user and IP progressive lockout) with global administrative
+    lockouts (lockout:user:{id} and user.locked_until).
+    - If global lockout bucket `lockout:user:{id}` is active -> True for ALL IPs.
+    - If per-(user, IP) bucket `login:account_ip:{user_id}:{client_ip}` is locked -> True for that IP.
+    - If user.locked_until > now and was caused by an attacker on another IP -> False for this clean IP.
+    - If user.locked_until > now and was set administratively (no other IP locked) -> True for ALL IPs.
+    """
+    now = datetime.now(timezone.utc)
+
+    # 1. Check global user lockout bucket (locks all IPs)
+    user_global_bucket = session.get(RateLimitBucket, f"lockout:user:{user_id}")
+    if user_global_bucket and user_global_bucket.locked_until and user_global_bucket.locked_until > now:
+        return True
+
+    # 2. Check per-(user, IP) bucket for the requesting IP
+    user_ip_key = f"login:account_ip:{user_id}:{client_ip}"
+    user_ip_bucket = session.get(RateLimitBucket, user_ip_key)
+    if user_ip_bucket and user_ip_bucket.locked_until and user_ip_bucket.locked_until > now:
+        return True
+
+    # 3. Check user.locked_until
+    if user_locked_until is not None:
+        lu = user_locked_until.replace(tzinfo=timezone.utc) if user_locked_until.tzinfo is None else user_locked_until
+        if lu > now:
+            # Check if this lockout was caused by a failed-login attack from a DIFFERENT IP
+            other_locked_ip = session.execute(
+                select(RateLimitBucket).where(
+                    RateLimitBucket.key.like(f"login:account_ip:{user_id}:%"),
+                    RateLimitBucket.key != user_ip_key,
+                    RateLimitBucket.locked_until > now,
+                )
+            ).scalars().first()
+            if other_locked_ip is not None:
+                # Lockout originated from another attacking IP; do not penalize this legitimate IP (SEC-05)
+                return False
+            return True
+
+    return False
+
+
 def check_persistent_rate_limit(
     session: Session,
     *,

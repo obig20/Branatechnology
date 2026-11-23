@@ -606,6 +606,64 @@ class TestPersistentRateLimitingAndLockout:
         assert resp_locked.status_code == 401
         assert "Invalid identifier or password" in resp_locked.text
 
+    def test_attacker_on_different_ip_cannot_lockout_legitimate_owner(
+        self,
+        client: TestClient,
+        db_session: Session,
+        owner_user_a: User,
+    ):
+        """
+        SEC-05 Reconciliation:
+        Attacker at 203.0.113.99 attempts repeated brute-force guessing against the owner.
+        Attacker's IP is locked out, but the legitimate owner connecting from 192.168.1.50
+        can authenticate successfully via both API (/api/v1/auth/login) and Web (/login).
+        """
+        owner_user_a.password_hash = hash_password("LegitOwnerPass123!")
+        owner_user_a.failed_login_attempts = 0
+        owner_user_a.locked_until = None
+        db_session.commit()
+
+        attacker_ip = "203.0.113.99"
+        owner_ip = "192.168.1.50"
+
+        # 1. Attacker performs 5 failed login attempts from attacker_ip
+        for _ in range(5):
+            res_att = client.post(
+                "/api/v1/auth/login",
+                json={"identifier": owner_user_a.email, "password": "AttackerBadPassword!"},
+                headers={"X-Forwarded-For": attacker_ip},
+            )
+            assert res_att.status_code == 401
+
+        # 2. Attacker is now locked out: even with the CORRECT password, attacker is rejected with 403
+        res_att_locked = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": owner_user_a.email, "password": "LegitOwnerPass123!"},
+            headers={"X-Forwarded-For": attacker_ip},
+        )
+        assert res_att_locked.status_code in (401, 403)
+        assert "locked" in res_att_locked.text.lower() or res_att_locked.status_code == 403
+
+        # 3. Legitimate owner connecting from owner_ip with correct password can authenticate successfully via API
+        res_owner_api = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": owner_user_a.email, "password": "LegitOwnerPass123!"},
+            headers={"X-Forwarded-For": owner_ip},
+        )
+        assert res_owner_api.status_code == 200
+        assert "token" in res_owner_api.json()
+        assert res_owner_api.json()["ok"] is True
+
+        # 4. Legitimate owner connecting from owner_ip can also authenticate via Web UI
+        res_owner_web = client.post(
+            "/login",
+            data={"identifier": owner_user_a.email, "password": "LegitOwnerPass123!"},
+            headers={"X-Forwarded-For": owner_ip},
+            follow_redirects=False,
+        )
+        assert res_owner_web.status_code == 303
+        assert "session=" in res_owner_web.headers.get("set-cookie", "")
+
     def test_rate_limit_bucket_stored_in_postgres(
         self,
         db_session: Session,

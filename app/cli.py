@@ -216,7 +216,7 @@ def unlock_user(args: argparse.Namespace) -> int:
 
         session.execute(
             delete(RateLimitBucket).where(
-                RateLimitBucket.key.like(f"%user:{user.id}%")
+                RateLimitBucket.key.like(f"%{user.id}%")
             )
         )
         session.commit()

@@ -37,6 +37,7 @@ from app.kernel.events import append_event
 from app.kernel.models import User
 from app.kernel.persistent_rate_limit import (
     check_persistent_rate_limit,
+    is_account_locked_for_request,
     record_failed_login,
     record_successful_login,
 )
@@ -133,20 +134,18 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Check account lock.
-    from datetime import datetime, timezone
-    locked_until = user_row["locked_until"]
-    if locked_until is not None:
-        now = datetime.now(timezone.utc)
-        lu = locked_until
-        if lu.tzinfo is None:
-            from datetime import timezone as _tz
-            lu = lu.replace(tzinfo=_tz.utc)
-        if lu > now:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is temporarily locked. Try again later.",
-            )
+    # Check account lock (reconciles SEC-05 per-IP delays with global admin lockout).
+    if is_account_locked_for_request(
+        session,
+        user_id=user_row["id"],
+        client_ip=client_ip,
+        user_locked_until=user_row["locked_until"],
+        failed_login_attempts=user_row["failed_login_attempts"],
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is temporarily locked. Try again later.",
+        )
 
     # Rule 3 – bind tenant context before any further queries.
     set_tenant(session, user_row["tenant_id"])

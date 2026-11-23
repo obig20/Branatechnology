@@ -82,6 +82,7 @@ from app.kernel.tokens import (
 from app.kernel.persistent_rate_limit import (
     RateLimitExceededError,
     check_persistent_rate_limit,
+    is_account_locked_for_request,
     record_failed_login,
     record_successful_login,
 )
@@ -442,15 +443,14 @@ def login_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    # 4b. Check if account or (account, IP) pair is locked / delayed (SEC-05)
-    user_ip_key = f"login:account_ip:{user_row['id']}:{client_ip}"
-    user_ip_bucket = session.get(RateLimitBucket, user_ip_key)
-
-    is_current_ip_locked = bool(user_ip_bucket and user_ip_bucket.locked_until and user_ip_bucket.locked_until > now)
-    is_account_locked = bool(user_row["locked_until"] and user_row["locked_until"] > now)
-
-    # If the user is locked, only block this request if the current IP was locked or account was admin-locked
-    if is_current_ip_locked or (is_account_locked and (user_ip_bucket is not None or user_row["role"] != "owner")):
+    # 4b. Check if account or (account, IP) pair is locked / delayed (SEC-05 reconciled)
+    if is_account_locked_for_request(
+        session,
+        user_id=user_row["id"],
+        client_ip=client_ip,
+        user_locked_until=user_row["locked_until"],
+        failed_login_attempts=user_row["failed_login_attempts"],
+    ):
         verify_password(_DUMMY_ARGON2_HASH, password)
         set_tenant(session, user_row["tenant_id"])
         user = session.get(User, user_row["id"])
