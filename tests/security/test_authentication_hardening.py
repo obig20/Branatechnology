@@ -35,17 +35,20 @@ from sqlalchemy.orm import Session
 from app.channels.telegram.auth import generate_invite_code, redeem_invite_code
 from app.channels.telegram.bot import handle_approve_callback, handle_review, handle_unverified_callback
 from app.channels.web.auth_deps import SESSION_COOKIE_NAME
-from app.channels.web.routes import get_session
+from app.channels.web.routes import _get_client_ip, get_session
 from app.kernel.auth import (
     AccountLockedError,
+    COMMON_TRIVIAL_PASSWORDS,
     create_user_session,
     generate_csrf_token,
     hash_password,
     terminate_session,
+    validate_password_rules,
     validate_session_token,
 )
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, PaymentState, UserRole
 from app.kernel.models import (
+    Event,
     ImportBatch,
     Invoice,
     PaymentLine,
@@ -58,6 +61,7 @@ from app.kernel.models import (
 )
 from app.kernel.persistent_rate_limit import (
     check_persistent_rate_limit,
+    check_user_soft_throttle,
     is_account_locked_for_request,
     lock_user_globally,
     record_failed_login,
@@ -759,6 +763,152 @@ class TestPersistentRateLimitingAndLockout:
         # 3rd request should raise RateLimitExceededError
         with pytest.raises(Exception):
             check_persistent_rate_limit(db_session, key=key, max_requests=2, window_seconds=60)
+
+    def test_spoofed_forwarded_for_header_from_untrusted_client_is_ignored(
+        self,
+        db_session: Session,
+        owner_user_a: User,
+    ):
+        """
+        SEC-05: Trust X-Forwarded-For and X-Real-IP ONLY from configured reverse proxy.
+        If an untrusted client connects directly and sends spoofed headers, the socket IP
+        must be used and the spoofed header must be strictly ignored.
+        """
+        # 1. Untrusted peer sending spoofed X-Forwarded-For and X-Real-IP
+        class UntrustedPeerRequest:
+            client = type("Client", (), {"host": "203.0.113.195"})()
+            headers = {
+                "x-forwarded-for": "10.0.0.1, 10.0.0.2",
+                "x-real-ip": "10.0.0.1",
+            }
+
+        client_ip = _get_client_ip(UntrustedPeerRequest())
+        assert client_ip == "203.0.113.195", f"Expected socket IP 203.0.113.195, got {client_ip}"
+
+        # 2. Trusted reverse proxy peer (127.0.0.1)
+        class TrustedPeerRequest:
+            client = type("Client", (), {"host": "127.0.0.1"})()
+            headers = {
+                "x-forwarded-for": "198.51.100.10, 203.0.113.50",
+            }
+
+        trusted_ip = _get_client_ip(TrustedPeerRequest())
+        # The rightmost IP in the chain (appended by trusted proxy) is trusted
+        assert trusted_ip == "203.0.113.50"
+
+        # 3. Trusted reverse proxy peer with X-Real-IP set by Nginx
+        class TrustedPeerWithRealIp:
+            client = type("Client", (), {"host": "127.0.0.1"})()
+            headers = {
+                "x-real-ip": "203.0.113.77",
+                "x-forwarded-for": "1.2.3.4, 203.0.113.77",
+            }
+
+        trusted_real_ip = _get_client_ip(TrustedPeerWithRealIp())
+        assert trusted_real_ip == "203.0.113.77"
+
+    def test_distributed_failed_logins_emit_owner_alert_and_apply_soft_throttle(
+        self,
+        client: TestClient,
+        db_session: Session,
+        owner_user_a: User,
+    ):
+        """
+        SEC-05 & Distributed Brute-Force Defense:
+        When an attacker distributes failed attempts across 10 distinct IPs:
+        1. No individual IP is locked (<5 attempts per IP).
+        2. user.failed_login_attempts accumulates to 10.
+        3. Audit events `auth.distributed_failed_logins_alert` are emitted at thresholds 5 and 10.
+        4. Soft progressive tarpit throttle is computed (0.5s for 10 attempts).
+        5. Legitimate owner from 192.168.1.1 logs in with CORRECT password:
+           - Authentication succeeds immediately with HTTP 200.
+           - user.failed_login_attempts is reset to 0.
+           - user.locked_until remains None (ZERO lockout abuse).
+        """
+        owner_user_a.password_hash = hash_password("CorrectOwnerPass123!")
+        owner_user_a.failed_login_attempts = 0
+        owner_user_a.locked_until = None
+        db_session.commit()
+
+        # Attacker uses 10 distinct IPs, 1 attempt each
+        for i in range(10):
+            ip = f"203.0.113.{10 + i}"
+            res = client.post(
+                "/api/v1/auth/login",
+                json={"identifier": owner_user_a.email, "password": "BadPassword123!"},
+                headers={"X-Forwarded-For": ip},
+            )
+            assert res.status_code == 401
+
+        db_session.expire_all()
+        user_after = db_session.get(User, owner_user_a.id)
+        assert user_after.failed_login_attempts == 10
+
+        # Check audit alerts were recorded in events table
+        alerts = db_session.execute(
+            select(Event).where(
+                Event.event_type == "auth.distributed_failed_logins_alert",
+                Event.aggregate_id == owner_user_a.id,
+            )
+        ).scalars().all()
+        assert len(alerts) >= 2, f"Expected at least 2 distributed alerts (at 5 and 10), got {len(alerts)}"
+        assert alerts[0].payload["failed_login_attempts"] == 5
+        assert alerts[1].payload["failed_login_attempts"] == 10
+
+        # Check soft throttle calculation
+        delay = check_user_soft_throttle(db_session, failed_login_attempts=user_after.failed_login_attempts)
+        assert delay == 0.5
+
+        # Owner connects from clean IP with correct password -> succeeds without lockout
+        legit_ip = "192.168.1.1"
+        res_owner = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": owner_user_a.email, "password": "CorrectOwnerPass123!"},
+            headers={"X-Forwarded-For": legit_ip},
+        )
+        assert res_owner.status_code == 200
+        assert res_owner.json()["ok"] is True
+
+        db_session.expire_all()
+        user_clean = db_session.get(User, owner_user_a.id)
+        assert user_clean.failed_login_attempts == 0
+        assert user_clean.locked_until is None
+        assert check_user_soft_throttle(db_session, failed_login_attempts=0) == 0.0
+
+    def test_password_rules_enforcement(self):
+        """
+        Verify password complexity and entropy rules:
+        - Minimum length 10 characters.
+        - Non-empty and not purely whitespace.
+        - Not entirely numeric.
+        - Not in common trivial blacklist.
+        """
+        # Weak passwords that must be rejected
+        weak_passwords = [
+            "short",
+            "123456789",
+            "          ",
+            "123456789012",
+            "password123",
+            "admin12345",
+            "qwertyuiop",
+        ]
+        for pwd in weak_passwords:
+            with pytest.raises(ValueError):
+                validate_password_rules(pwd)
+            with pytest.raises(ValueError):
+                hash_password(pwd)
+
+        # Valid strong passwords
+        strong_passwords = [
+            "CorrectPassword123!",
+            "SecurePassphrase2026",
+            "birana-telecom-2026",
+        ]
+        for pwd in strong_passwords:
+            validate_password_rules(pwd)
+            h = hash_password(pwd)
+            assert h.startswith("$argon2id$")
 
 
 # ---------------------------------------------------------------------------

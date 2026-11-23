@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 import uuid
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -82,6 +83,7 @@ from app.kernel.tokens import (
 from app.kernel.persistent_rate_limit import (
     RateLimitExceededError,
     check_persistent_rate_limit,
+    check_user_soft_throttle,
     is_account_locked_for_request,
     record_failed_login,
     record_successful_login,
@@ -463,6 +465,15 @@ def login_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
+    # Soft per-user throttle (tarpit delay) for distributed failed logins across multiple IPs
+    if user_row and user_row.get("failed_login_attempts", 0) >= 5:
+        throttle_delay = check_user_soft_throttle(
+            session,
+            failed_login_attempts=user_row.get("failed_login_attempts", 0),
+        )
+        if throttle_delay > 0.0:
+            time.sleep(throttle_delay)
+
     # 5. Verify Argon2id password hash under tenant context
     set_tenant(session, user_row["tenant_id"])
     user = session.get(User, user_row["id"])
@@ -625,7 +636,10 @@ def create_staff_user(
     if existing:
         raise HTTPException(status_code=400, detail="A user with this email or phone already exists in this tenant.")
 
-    pwd_hash = hash_password(password)
+    try:
+        pwd_hash = hash_password(password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     now = datetime.now(timezone.utc)
     new_user = User(
         id=uuid.uuid4(),
@@ -810,7 +824,21 @@ def submit_reset_password(
         )
 
     set_tenant(session, user.tenant_id)
-    user.password_hash = hash_password(new_password)
+    try:
+        user.password_hash = hash_password(new_password)
+    except ValueError as e:
+        return templates.TemplateResponse(
+            request=request,
+            name="reset_password.html",
+            context={
+                "token": token,
+                "display_name": user.display_name,
+                "csrf_token": csrf_token,
+                "lang": lang,
+                "error": str(e),
+            },
+            status_code=400,
+        )
     user.failed_login_attempts = 0
     user.locked_until = None
     terminate_all_user_sessions(session, user_id=user.id)

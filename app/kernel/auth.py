@@ -83,11 +83,34 @@ _hasher = argon2.PasswordHasher(
     type=argon2.Type.ID,
 )
 
+COMMON_TRIVIAL_PASSWORDS = {
+    "password123",
+    "password1234",
+    "1234567890",
+    "qwertyuiop",
+    "admin12345",
+}
+
+
+def validate_password_rules(password: str) -> None:
+    """
+    Validate password meets minimum security rules:
+    - Minimum length of 10 characters.
+    - Not empty or solely whitespace.
+    - Not entirely numeric.
+    - Not in trivial blacklist.
+    """
+    if not password or len(password.strip()) < 10:
+        raise ValueError("Password must be at least 10 characters long.")
+    if password.strip().isdigit():
+        raise ValueError("Password cannot consist entirely of numbers.")
+    if password.strip().lower() in COMMON_TRIVIAL_PASSWORDS:
+        raise ValueError("Password is too common or easily guessable.")
+
 
 def hash_password(password: str) -> str:
     """Hash password using Argon2id with minimum length enforcement."""
-    if len(password) < 10:
-        raise ValueError("Password must be at least 10 characters long.")
+    validate_password_rules(password)
     return _hasher.hash(password)
 
 

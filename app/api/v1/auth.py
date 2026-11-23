@@ -16,6 +16,7 @@ Rules:
 
 from __future__ import annotations
 
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -37,6 +38,7 @@ from app.kernel.events import append_event
 from app.kernel.models import User
 from app.kernel.persistent_rate_limit import (
     check_persistent_rate_limit,
+    check_user_soft_throttle,
     is_account_locked_for_request,
     record_failed_login,
     record_successful_login,
@@ -116,6 +118,38 @@ async def login(
                 "locked_until": u.locked_until,
             }
 
+    # Check account lock (reconciles SEC-05 per-IP delays with global admin lockout).
+    if user_row and is_account_locked_for_request(
+        session,
+        user_id=user_row["id"],
+        client_ip=client_ip,
+        user_locked_until=user_row["locked_until"],
+        failed_login_attempts=user_row["failed_login_attempts"],
+    ):
+        user_obj = None
+        set_tenant(session, user_row["tenant_id"])
+        user_obj = session.get(User, user_row["id"])
+        record_failed_login(
+            session,
+            user=user_obj,
+            ip_address=client_ip,
+            tenant_id=user_row["tenant_id"],
+            identifier=body.identifier,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is temporarily locked. Try again later.",
+        )
+
+    # Soft per-user throttle (tarpit delay) for distributed failed logins across multiple IPs
+    if user_row and user_row.get("failed_login_attempts", 0) >= 5:
+        throttle_delay = check_user_soft_throttle(
+            session,
+            failed_login_attempts=user_row.get("failed_login_attempts", 0),
+        )
+        if throttle_delay > 0.0:
+            time.sleep(throttle_delay)
+
     if user_row is None or not user_row["is_active"] or not verify_password(user_row["password_hash"], body.password):
         user_obj = None
         if user_row:
@@ -132,19 +166,6 @@ async def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials.",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Check account lock (reconciles SEC-05 per-IP delays with global admin lockout).
-    if is_account_locked_for_request(
-        session,
-        user_id=user_row["id"],
-        client_ip=client_ip,
-        user_locked_until=user_row["locked_until"],
-        failed_login_attempts=user_row["failed_login_attempts"],
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is temporarily locked. Try again later.",
         )
 
     # Rule 3 – bind tenant context before any further queries.

@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
 
     # Trusted Proxies (SEC-05: only immediate peers in this list have X-Forwarded-For / X-Real-IP trusted)
+    trusted_proxy_ip: str | None = None
     trusted_proxies: list[str] = ["127.0.0.1", "::1", "testclient"]
 
     # Telegram Webhook Secret
@@ -84,6 +85,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_hardening(self) -> Settings:
+        if self.trusted_proxy_ip and self.trusted_proxy_ip.strip():
+            tip = self.trusted_proxy_ip.strip()
+            if tip not in self.trusted_proxies:
+                self.trusted_proxies.append(tip)
+
         if self.app_env.lower() == "production":
             if self.debug:
                 raise ValueError("Debug enabled not allowed in production.")

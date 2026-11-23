@@ -161,6 +161,28 @@ def check_persistent_rate_limit(
     session.flush()
 
 
+def check_user_soft_throttle(
+    session: Session,
+    *,
+    failed_login_attempts: int,
+) -> float:
+    """
+    Calculate progressive tarpit delay in seconds for distributed failed logins.
+    Does NOT deny access or lock out the user.
+    - < 5 failed attempts: 0.0s delay
+    - 5 - 9 failed attempts: 0.2s delay
+    - 10 - 14 failed attempts: 0.5s delay
+    - 15+ failed attempts: 1.0s delay
+    """
+    if failed_login_attempts >= 15:
+        return 1.0
+    elif failed_login_attempts >= 10:
+        return 0.5
+    elif failed_login_attempts >= 5:
+        return 0.2
+    return 0.0
+
+
 def record_failed_login(
     session: Session,
     *,
@@ -202,8 +224,8 @@ def record_failed_login(
             elif ip_bucket.attempts >= 5:
                 ip_bucket.locked_until = now + timedelta(minutes=1)
 
-        if user.failed_login_attempts >= 5:
-            user.locked_until = ip_bucket.locked_until or (now + timedelta(minutes=15))
+        if ip_bucket.locked_until:
+            user.locked_until = ip_bucket.locked_until
 
         session.flush()
 
@@ -221,6 +243,27 @@ def record_failed_login(
                 ),
             },
         )
+
+        # Owner Alert for distributed failed logins across multiple IPs (SEC-05)
+        # Emits warning at 5, 10, 15 failed logins or every 5 attempts thereafter
+        if user.failed_login_attempts >= 5 and user.failed_login_attempts % 5 == 0:
+            alert_level = "CRITICAL" if user.failed_login_attempts >= 15 else "WARNING"
+            append_event(
+                session,
+                tenant_id=user.tenant_id,
+                event_type="auth.distributed_failed_logins_alert",
+                aggregate_type="user",
+                aggregate_id=user.id,
+                actor_id=user.id,
+                payload={
+                    "user_id": str(user.id),
+                    "email": user.email,
+                    "failed_login_attempts": user.failed_login_attempts,
+                    "last_ip": ip_address,
+                    "alert_level": alert_level,
+                    "message": f"Distributed brute-force alert: {user.failed_login_attempts} failed attempts recorded for user {user.email}.",
+                },
+            )
     else:
         # Unknown identifier: store in dedicated auth_failures table without tenant FK
         import hashlib
