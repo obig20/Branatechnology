@@ -31,6 +31,15 @@ from app.api.v1.schemas import (
     ApproveIn,
     BalanceOut,
     CreditInsightsOut,
+    DailyBriefingActionItemOut,
+    DailyBriefingOut,
+    DailyBriefingTopSKUOut,
+    DailyBriefingWhatHappenedOut,
+    DailyBriefingWhatToDoTomorrowOut,
+    DailyBriefingWhyItHappenedOut,
+    DailyClosePreviewOut,
+    DailyCloseResultOut,
+    DailyCloseSubmitIn,
     DashboardOut,
     DisputeIn,
     InvoiceAllocationOut,
@@ -80,6 +89,14 @@ from app.inventory.exceptions import InsufficientStockError, ProductNotFoundErro
 from app.inventory.service import get_product_by_barcode, get_product_by_sku, get_total_stock_on_hand
 from app.reports.credit_insights import compute_credit_insights
 from app.reports.pos_shift_intelligence import compute_pos_shift_intelligence
+from app.reports.daily_close_briefing import compute_daily_close_briefing
+from app.kernel.daily_close import (
+    DailyCloseAlreadyCompletedError,
+    DailyCloseValidationError,
+    DailyCloseVarianceApprovalRequiredError,
+    get_daily_close_preview,
+    submit_daily_close,
+)
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
 from app.kernel.tenant import set_tenant
 
@@ -681,5 +698,181 @@ def pos_shift_summary(
             for a in report.stock_alerts
         ],
     )
+
+
+# ---------------------------------------------------------------------------
+# I. End-of-Day "Daily Close" Reconciliation & AI Variance Briefing
+# ---------------------------------------------------------------------------
+@router.get("/daily-close/preview", response_model=DailyClosePreviewOut)
+def get_daily_close_preview_endpoint(
+    shift_date: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Read-only preview of expected cash drawer balance, digital transfers (Telebirr/CBE),
+    and net credit activity for a given shift date.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = datetime.now(timezone.utc).date()
+    if shift_date:
+        try:
+            target_date = datetime.strptime(shift_date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    preview = get_daily_close_preview(session, tenant_id=tenant.id, shift_date=target_date)
+    now_utc = datetime.now(timezone.utc)
+
+    return DailyClosePreviewOut(
+        shiftDate=preview.shift_date.isoformat(),
+        expectedCashEtb=santim_to_etb(preview.expected_cash_santim),
+        expectedTelebirrEtb=santim_to_etb(preview.expected_telebirr_santim),
+        expectedCbeEtb=santim_to_etb(preview.expected_cbe_santim),
+        digitalL2VerifiedCount=preview.digital_l2_verified_count,
+        digitalUnverifiedCount=preview.digital_unverified_count,
+        creditIssuedEtb=santim_to_etb(preview.credit_issued_santim),
+        creditRepaidEtb=santim_to_etb(preview.credit_repaid_santim),
+        netReceivablesDeltaEtb=santim_to_etb(preview.net_receivables_delta_santim),
+        grossSalesEtb=santim_to_etb(preview.gross_sales_santim),
+        isAlreadyClosed=preview.is_already_closed,
+        closedAt=format_timestamp(preview.closed_at, now_utc) if preview.closed_at else None,
+        existingVarianceEtb=santim_to_etb(preview.existing_variance_santim) if preview.existing_variance_santim is not None else None,
+    )
+
+
+@router.post("/daily-close/submit", response_model=DailyCloseResultOut)
+def submit_daily_close_endpoint(
+    body: DailyCloseSubmitIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Submit and finalize End-of-Day Daily Close reconciliation.
+    Locks the shift date against duplicate closes, computes exact integer santim variance,
+    enforces RBAC approval on large variances (> 50.00 ETB), and appends daily_close.completed event.
+    """
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    try:
+        target_date = datetime.strptime(body.shiftDate.strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid shiftDate format. Expected YYYY-MM-DD.")
+
+    try:
+        counted_santim = etb_to_santim(body.countedCashEtb)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    user_role_str = str(user.role.value if hasattr(user.role, "value") else user.role)
+
+    try:
+        result = submit_daily_close(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user_role_str,
+            idempotency_key=body.idempotencyKey,
+            shift_date=target_date,
+            counted_cash_santim=counted_santim,
+            variance_reason_note=body.varianceReasonNote,
+            allow_reopen=body.allowReopen,
+        )
+    except DailyCloseAlreadyCompletedError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except DailyCloseVarianceApprovalRequiredError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except (DailyCloseValidationError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+
+    session.commit()
+    now_utc = datetime.now(timezone.utc)
+
+    return DailyCloseResultOut(
+        ok=True,
+        closeoutId=str(result.closeout_id),
+        shiftDate=result.shift_date.isoformat(),
+        expectedCashEtb=santim_to_etb(result.expected_cash_santim),
+        countedCashEtb=santim_to_etb(result.counted_cash_santim),
+        cashVarianceEtb=santim_to_etb(result.cash_variance_santim),
+        expectedTelebirrEtb=santim_to_etb(result.expected_telebirr_santim),
+        expectedCbeEtb=santim_to_etb(result.expected_cbe_santim),
+        creditIssuedEtb=santim_to_etb(result.credit_issued_santim),
+        creditRepaidEtb=santim_to_etb(result.credit_repaid_santim),
+        netReceivablesDeltaEtb=santim_to_etb(result.net_receivables_delta_santim),
+        varianceReasonNote=result.variance_reason_note,
+        closedAt=format_timestamp(result.closed_at, now_utc),
+    )
+
+
+@router.get("/daily-close/briefing", response_model=DailyBriefingOut)
+def get_daily_close_briefing_endpoint(
+    shift_date: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Read-only AI Business Intelligence Briefing for Daily Close:
+    - Part 1: What Happened Today (financial totals, drawer status, variance vs 7-day avg)
+    - Part 2: Why It Happened (top revenue SKUs, variance root causes, credit dynamics)
+    - Part 3: What To Do Tomorrow (prioritized actionable recommendations)
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = datetime.now(timezone.utc).date()
+    if shift_date:
+        try:
+            target_date = datetime.strptime(shift_date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    briefing = compute_daily_close_briefing(session, tenant_id=tenant.id, shift_date=target_date)
+
+    return DailyBriefingOut(
+        shiftDate=briefing.shift_date.isoformat(),
+        whatHappened=DailyBriefingWhatHappenedOut(
+            shiftDate=briefing.what_happened.shift_date.isoformat(),
+            grossSalesEtb=briefing.what_happened.gross_sales_etb,
+            netCashCollectedEtb=briefing.what_happened.net_cash_collected_etb,
+            digitalTransfersTotalEtb=briefing.what_happened.digital_transfers_total_etb,
+            creditDeltaEtb=briefing.what_happened.credit_delta_etb,
+            cashVarianceEtb=briefing.what_happened.cash_variance_etb,
+            varianceStatus=briefing.what_happened.variance_status,
+            salesGrowthVs7dayAvgPct=briefing.what_happened.sales_growth_vs_7day_avg_pct,
+        ),
+        whyItHappened=DailyBriefingWhyItHappenedOut(
+            topRevenueSkus=[
+                DailyBriefingTopSKUOut(
+                    sku=s.sku,
+                    name=s.name,
+                    unitsSold=s.units_sold,
+                    revenueEtb=s.revenue_etb,
+                )
+                for s in briefing.why_it_happened.top_revenue_skus
+            ],
+            cashVarianceNarrative=briefing.why_it_happened.cash_variance_narrative,
+            creditExpansionNarrative=briefing.why_it_happened.credit_expansion_narrative,
+            tenderMixNarrative=briefing.why_it_happened.tender_mix_narrative,
+        ),
+        whatToDoTomorrow=DailyBriefingWhatToDoTomorrowOut(
+            prioritizedActions=[
+                DailyBriefingActionItemOut(
+                    priority=a.priority,
+                    category=a.category,
+                    title=a.title,
+                    description=a.description,
+                    urgency=a.urgency,
+                )
+                for a in briefing.what_to_do_tomorrow.prioritized_actions
+            ]
+        ),
+    )
+
 
 

@@ -238,3 +238,90 @@ class POSShiftSummaryOut(BaseModel):
     stockAlerts: list[POSStockAlertOut]
 
 
+# ---------------------------------------------------------------------------
+# Daily Close Reconciliation & AI Variance Briefing Schemas
+# ---------------------------------------------------------------------------
+class DailyClosePreviewOut(BaseModel):
+    shiftDate: str
+    expectedCashEtb: float
+    expectedTelebirrEtb: float
+    expectedCbeEtb: float
+    digitalL2VerifiedCount: int
+    digitalUnverifiedCount: int
+    creditIssuedEtb: float
+    creditRepaidEtb: float
+    netReceivablesDeltaEtb: float
+    grossSalesEtb: float
+    isAlreadyClosed: bool
+    closedAt: str | None = None
+    existingVarianceEtb: float | None = None
+
+
+class DailyCloseSubmitIn(BaseModel):
+    idempotencyKey: str
+    shiftDate: str
+    countedCashEtb: float
+    varianceReasonNote: str | None = None
+    allowReopen: bool = False
+
+
+class DailyCloseResultOut(BaseModel):
+    ok: bool = True
+    closeoutId: str
+    shiftDate: str
+    expectedCashEtb: float
+    countedCashEtb: float
+    cashVarianceEtb: float
+    expectedTelebirrEtb: float
+    expectedCbeEtb: float
+    creditIssuedEtb: float
+    creditRepaidEtb: float
+    netReceivablesDeltaEtb: float
+    varianceReasonNote: str | None = None
+    closedAt: str
+
+
+class DailyBriefingWhatHappenedOut(BaseModel):
+    shiftDate: str
+    grossSalesEtb: float
+    netCashCollectedEtb: float
+    digitalTransfersTotalEtb: float
+    creditDeltaEtb: float
+    cashVarianceEtb: float
+    varianceStatus: str
+    salesGrowthVs7dayAvgPct: float
+
+
+class DailyBriefingTopSKUOut(BaseModel):
+    sku: str
+    name: str
+    unitsSold: int
+    revenueEtb: float
+
+
+class DailyBriefingWhyItHappenedOut(BaseModel):
+    topRevenueSkus: list[DailyBriefingTopSKUOut]
+    cashVarianceNarrative: str
+    creditExpansionNarrative: str
+    tenderMixNarrative: str
+
+
+class DailyBriefingActionItemOut(BaseModel):
+    priority: int
+    category: str
+    title: str
+    description: str
+    urgency: str
+
+
+class DailyBriefingWhatToDoTomorrowOut(BaseModel):
+    prioritizedActions: list[DailyBriefingActionItemOut]
+
+
+class DailyBriefingOut(BaseModel):
+    shiftDate: str
+    whatHappened: DailyBriefingWhatHappenedOut
+    whyItHappened: DailyBriefingWhyItHappenedOut
+    whatToDoTomorrow: DailyBriefingWhatToDoTomorrowOut
+
+
