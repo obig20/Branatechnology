@@ -57,6 +57,10 @@ from app.api.v1.schemas import (
     ReviewItemOut,
     SaleIn,
     ShopOut,
+    DigitalVerifyIn,
+    DigitalVerifyOut,
+    UnverifiedPaymentQueueItemOut,
+    DigitalLeakageAuditOut,
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
@@ -97,6 +101,13 @@ from app.kernel.daily_close import (
     get_daily_close_preview,
     submit_daily_close,
 )
+from app.kernel.digital_verification import (
+    DuplicatePaymentReferenceError,
+    InvalidReceiptError,
+    PaymentLineNotFoundError,
+    verify_and_record_digital_receipt,
+)
+from app.reports.digital_leakage_audit import compute_digital_leakage_audit
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
 from app.kernel.tenant import set_tenant
 
@@ -873,6 +884,145 @@ def get_daily_close_briefing_endpoint(
             ]
         ),
     )
+
+
+@router.post("/payments/verify-digital", response_model=DigitalVerifyOut)
+def verify_digital_payment_endpoint(
+    body: DigitalVerifyIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Verifies a digital payment (Telebirr or CBE Birr) using SMS slip or reference code.
+    - Prevents duplicate reference reuse (409 Conflict).
+    - Promotes unverified L4 lines to L2 verified evidence.
+    - Emits payment.verified or payment.duplicate_flagged audit events.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    line_id = _parse_uuid(body.paymentLineId, "paymentLineId") if body.paymentLineId else None
+    expected_santim = etb_to_santim(body.expectedAmountEtb) if body.expectedAmountEtb is not None else None
+
+    try:
+        result = verify_and_record_digital_receipt(
+            session,
+            tenant_id=tenant.id,
+            user_id=principal.user.id,
+            receipt_text_or_reference=body.receiptTextOrReference,
+            payment_line_id=line_id,
+            expected_amount_santim=expected_santim,
+        )
+        session.commit()
+    except DuplicatePaymentReferenceError as exc:
+        session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except InvalidReceiptError as exc:
+        session.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except PaymentLineNotFoundError as exc:
+        session.rollback()
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return DigitalVerifyOut(
+        verificationId=str(result.verification_id),
+        tenantId=str(result.tenant_id),
+        paymentLineId=str(result.payment_line_id),
+        provider=result.provider,
+        reference=result.reference,
+        amountEtb=result.amount_etb,
+        evidenceLevel=result.evidence_level,
+        isAutoMatched=result.is_auto_matched,
+        payerName=result.payer_name,
+        payerPhone=result.payer_phone,
+        verifiedAt=result.verified_at.isoformat(),
+    )
+
+
+@router.get("/payments/unverified-queue", response_model=list[UnverifiedPaymentQueueItemOut])
+def get_unverified_payments_queue_endpoint(
+    as_of_date: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Returns unverified digital payment lines (L4) awaiting cashier/manager verification.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = None
+    if as_of_date:
+        try:
+            target_date = datetime.strptime(as_of_date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    audit = compute_digital_leakage_audit(session, tenant_id=tenant.id, as_of_date=target_date)
+
+    return [
+        UnverifiedPaymentQueueItemOut(
+            paymentLineId=str(item.payment_line_id),
+            amountEtb=item.amount_etb,
+            amountSantim=item.amount_santim,
+            valueDate=item.value_date.isoformat(),
+            sourceRef=item.source_ref,
+            rawReference=item.raw_reference,
+            counterpartyName=item.counterparty_name,
+            counterpartyAccount=item.counterparty_account,
+            providerGuess=item.provider_guess,
+            createdAt=item.created_at.isoformat(),
+        )
+        for item in audit.unverified_lines
+    ]
+
+
+@router.get("/payments/digital-leakage-audit", response_model=DigitalLeakageAuditOut)
+def get_digital_leakage_audit_endpoint(
+    as_of_date: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    BI report summarizing digital leakage, verified vs unverified volume, and leakage risk rate.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = None
+    if as_of_date:
+        try:
+            target_date = datetime.strptime(as_of_date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    audit = compute_digital_leakage_audit(session, tenant_id=tenant.id, as_of_date=target_date)
+
+    return DigitalLeakageAuditOut(
+        asOfDate=audit.as_of_date.isoformat() if audit.as_of_date else None,
+        totalDigitalVolumeEtb=audit.total_digital_volume_etb,
+        verifiedDigitalVolumeEtb=audit.verified_digital_volume_etb,
+        unverifiedDigitalVolumeEtb=audit.unverified_digital_volume_etb,
+        leakageRiskRatePercent=audit.leakage_risk_rate_percent,
+        verifiedCount=audit.verified_count,
+        unverifiedCount=audit.unverified_count,
+        unverifiedLines=[
+            UnverifiedPaymentQueueItemOut(
+                paymentLineId=str(item.payment_line_id),
+                amountEtb=item.amount_etb,
+                amountSantim=item.amount_santim,
+                valueDate=item.value_date.isoformat(),
+                sourceRef=item.source_ref,
+                rawReference=item.raw_reference,
+                counterpartyName=item.counterparty_name,
+                counterpartyAccount=item.counterparty_account,
+                providerGuess=item.provider_guess,
+                createdAt=item.created_at.isoformat(),
+            )
+            for item in audit.unverified_lines
+        ],
+    )
+
 
 
 

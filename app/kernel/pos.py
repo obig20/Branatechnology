@@ -323,7 +323,11 @@ def execute_pos_checkout(
         evidence = (
             EvidenceLevel.L2.value
             if (m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr") and t.reference)
-            else EvidenceLevel.L3.value
+            else (
+                EvidenceLevel.L4.value
+                if m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr")
+                else EvidenceLevel.L3.value
+            )
         )
         t_row_key = f"{pos_row_key}_{m}_{secrets.token_hex(2)}"
 

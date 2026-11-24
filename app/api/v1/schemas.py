@@ -325,3 +325,48 @@ class DailyBriefingOut(BaseModel):
     whatToDoTomorrow: DailyBriefingWhatToDoTomorrowOut
 
 
+class DigitalVerifyIn(BaseModel):
+    receiptTextOrReference: str
+    paymentLineId: str | None = None
+    expectedAmountEtb: float | None = None
+
+
+class DigitalVerifyOut(BaseModel):
+    verificationId: str
+    tenantId: str
+    paymentLineId: str
+    provider: str
+    reference: str
+    amountEtb: float
+    evidenceLevel: str
+    isAutoMatched: bool
+    payerName: str | None = None
+    payerPhone: str | None = None
+    verifiedAt: str
+
+
+class UnverifiedPaymentQueueItemOut(BaseModel):
+    paymentLineId: str
+    amountEtb: float
+    amountSantim: int
+    valueDate: str
+    sourceRef: str | None = None
+    rawReference: str | None = None
+    counterpartyName: str | None = None
+    counterpartyAccount: str | None = None
+    providerGuess: str
+    createdAt: str
+
+
+class DigitalLeakageAuditOut(BaseModel):
+    asOfDate: str | None = None
+    totalDigitalVolumeEtb: float
+    verifiedDigitalVolumeEtb: float
+    unverifiedDigitalVolumeEtb: float
+    leakageRiskRatePercent: float
+    verifiedCount: int
+    unverifiedCount: int
+    unverifiedLines: list[UnverifiedPaymentQueueItemOut]
+
+
+
