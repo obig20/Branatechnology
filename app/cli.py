@@ -14,7 +14,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.channels.telegram.auth import generate_invite_code
 from app.kernel.auth import hash_password, normalize_identifier
@@ -70,12 +70,19 @@ def bootstrap_owner(args: argparse.Namespace) -> int:
         set_tenant(session, tenant.id)
 
         # Check if user already exists
+        conditions = []
+        if email:
+            conditions.append(User.email == email)
+        if phone:
+            conditions.append(User.phone == phone)
+        if not conditions:
+            print(f"Error: Invalid identifier '{clean_id}'.", file=sys.stderr)
+            return 1
+
         existing_user = session.execute(
             select(User).where(
-                (User.tenant_id == tenant.id) & (
-                    ((User.email == email) & (email.isnot(None))) |
-                    ((User.phone == phone) & (phone.isnot(None)))
-                )
+                User.tenant_id == tenant.id,
+                or_(*conditions),
             )
         ).scalars().first()
 

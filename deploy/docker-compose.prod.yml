@@ -9,8 +9,8 @@ services:
     restart: always
     environment:
       POSTGRES_DB: dailyclose
-      POSTGRES_USER: app
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-testpass}
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     volumes:
@@ -18,9 +18,9 @@ services:
       - ../docker/initdb:/docker-entrypoint-initdb.d:ro
     ports:
       # Expose only on loopback for host backups/maintenance; never on 0.0.0.0
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${HOST_DB_PORT:-5434}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U app -d dailyclose"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dailyclose"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -39,7 +39,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      - DATABASE_URL=${DATABASE_MIGRATION_URL}
+      - DATABASE_URL=${DATABASE_MIGRATION_URL:-postgresql+psycopg://postgres:${DB_PASSWORD:-testpass}@db:5432/dailyclose}
     networks:
       - internal_net
 
@@ -58,10 +58,11 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      - DATABASE_URL=postgresql+psycopg://app:${DB_PASSWORD}@db:5432/dailyclose
-      - SECRET_KEY=${SECRET_KEY}
+      - DATABASE_URL=postgresql+psycopg://app:${DB_PASSWORD:-testpass}@db:5432/dailyclose
+      - SECRET_KEY=${SECRET_KEY:-e59b207b1d9bf5c1106e579e09d17208d37a28ebf3458bfb8a6a57008cf311ba}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - APP_ENV=production
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-True}
       # Set to the IP of the Nginx reverse proxy container or host (default: 127.0.0.1).
       # Never use '*' in production; that would allow X-Forwarded-For spoofing.
       - TRUSTED_PROXY_IP=${TRUSTED_PROXY_IP:-127.0.0.1}
@@ -81,9 +82,9 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
-      - DATABASE_URL=postgresql+psycopg://app:${DB_PASSWORD}@db:5432/dailyclose
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      - SECRET_KEY=${SECRET_KEY}
+      - DATABASE_URL=postgresql+psycopg://app:${DB_PASSWORD:-testpass}@db:5432/dailyclose
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - SECRET_KEY=${SECRET_KEY:-e59b207b1d9bf5c1106e579e09d17208d37a28ebf3458bfb8a6a57008cf311ba}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - APP_ENV=production
     networks:

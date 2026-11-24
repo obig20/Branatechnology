@@ -625,12 +625,16 @@ def create_staff_user(
     set_tenant(session, tenant.id)
 
     # Check for duplicate identifier
+    dup_conditions = []
+    if clean_email:
+        dup_conditions.append(func.lower(User.email) == clean_email)
+    if clean_phone:
+        dup_conditions.append(User.phone == clean_phone)
+
     existing = session.execute(
         select(User).where(
-            (User.tenant_id == tenant.id) & (
-                ((func.lower(User.email) == clean_email) & (clean_email.isnot(None))) |
-                ((User.phone == clean_phone) & (clean_phone.isnot(None)))
-            )
+            User.tenant_id == tenant.id,
+            or_(*dup_conditions),
         )
     ).scalars().first()
     if existing:
@@ -3268,6 +3272,8 @@ def view_balance_confirmation(
         token_rec, retailer, invoices = validate_confirmation_token(session, raw_token=raw_token)
     except TokenError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    set_tenant(session, token_rec.tenant_id)
 
     # Log viewed event once per token with zero personal data (idempotent, prevents log flooding)
     existing_view = (

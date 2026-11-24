@@ -227,13 +227,49 @@ sudo -u dailyclose /opt/dailyclose/.venv/bin/pip install --upgrade pip
 sudo -u dailyclose /opt/dailyclose/.venv/bin/pip install -r requirements/prod.txt
 ```
 
-### Step 5.2: Run Database Migrations
-Apply all schema migrations up to head (`0010_pilot_metrics`):
+### Step 5.2: Pre-Migration Encrypted Backup (MANDATORY BEFORE MIGRATIONS)
+Before applying schema migrations on any existing or newly provisioned database, a verified encrypted backup must be taken:
 ```bash
-sudo -u dailyclose /opt/dailyclose/.venv/bin/alembic upgrade head
+# 1. Run the age-encrypted backup utility
+sudo -u dailyclose /opt/dailyclose/deploy/backup_nightly.sh
+
+# 2. Verify the backup archive and SHA256 checksum exist
+ls -lh /var/backups/dailyclose/
+cat /var/backups/dailyclose/dailyclose_backup_*.sha256
 ```
 
-### Step 5.3: Bootstrap Initial Wholesale Tenant & Owner
+### Step 5.3: Manual Schema Migration (Alembic Upgrade Head)
+> **OPERATIONAL INVARIANT:** Schema migrations in production are strictly a **manual, deliberate operational step executed after verified backup custody**. Unattended automatic migrations against live production databases are strictly prohibited.
+
+The canonical migration chain comprises:
+1. `0001_initial`: Core schema (tenants, users, retailers, invoices, payment_lines, matches)
+2. `0002_security_hardening`: Least-privilege roles, RLS enforcement, and append-only event ledger
+3. `0003_auth_sessions_ratelimit`: Session token storage, rate limit buckets, and lockout tracking
+4. `0004_stop_ship_remediation`: RLS policy fixes and sequence alignment
+5. `0005_stage1_review_safety`: Review queue states and double-counting guards
+6. `0006_stage2_demo_mode`: Tenant demo flag and isolated test reset procedures
+7. `0007_void_sales`: Sale voiding, audit events, and balance readjustments
+8. `0008_import_wizard`: Bank statement column mapping templates and batch deduplication
+9. `0009_reminders_and_promises`: Overdue payment reminders and promise-to-pay tracking
+10. `0010_pilot_metrics`: Pilot instrumentation, audit snapshots, and baseline tracking
+11. `0011_payer_aliases`: Retailer multi-payer alias memory and auto-matching rules
+12. `0012_inventory_foundation`: Product catalog, inventory valuation, stock movements, and BI metrics
+
+To execute manual migration:
+```bash
+# 1. Verify current database revision
+sudo -u dailyclose /opt/dailyclose/.venv/bin/alembic current
+
+# 2. Manually upgrade to Alembic head (0012_inventory_foundation)
+sudo -u dailyclose /opt/dailyclose/.venv/bin/alembic upgrade head
+
+# 3. Confirm database matches head
+sudo -u dailyclose /opt/dailyclose/.venv/bin/alembic heads
+```
+
+*Rollback Procedure:* If an issue occurs during migration, execute a clean downgrade (e.g. `alembic downgrade -1`) or restore from the pre-migration backup using `deploy/restore_backup.sh`.
+
+### Step 5.4: Bootstrap Initial Wholesale Tenant & Owner
 ```bash
 sudo -u dailyclose /opt/dailyclose/.venv/bin/python -m app.cli bootstrap-owner \
     --tenant "Addis Wholesale Trading" \

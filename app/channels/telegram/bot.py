@@ -794,3 +794,21 @@ def verify_telegram_webhook_secret(secret_header: str | None, expected_secret: s
         return False
     return hmac.compare_digest(secret_header.strip(), expected_secret.strip())
 
+
+if __name__ == "__main__":
+    import asyncio
+    import os
+    import sys
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        print("TELEGRAM_BOT_TOKEN not provided. Telegram bot runner idle/exiting.")
+        sys.exit(0)
+
+    async def _run():
+        bot, dp = create_telegram_bot(token)
+        await dp.start_polling(bot)
+
+    asyncio.run(_run())
+
+
