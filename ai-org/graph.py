@@ -4,7 +4,6 @@ from typing import TypedDict
 try:
     from langgraph.graph import END, START, StateGraph
 except ImportError:
-    # Minimal fallback so the file can be inspected or imported without langgraph
     END = "__END__"
     START = "__START__"
     class StateGraph:
@@ -25,6 +24,7 @@ except ImportError:
                     print("\n[Notice] Running sequential fallback (install langgraph for full state machine):")
                     state.update(self.nodes["architect"](state))
                     state.update(self.nodes["backend"](state))
+                    state.update(self.nodes["bi"](state))
                     state.update(self.nodes["frontend"](state))
                     state.update(self.nodes["qa"](state))
                     return state
@@ -34,6 +34,7 @@ try:
     from agents import (
         run_architect,
         run_backend_engineer,
+        run_bi_engineer,
         run_frontend_engineer,
         run_qa_auditor,
     )
@@ -41,6 +42,7 @@ except ImportError:
     from .agents import (
         run_architect,
         run_backend_engineer,
+        run_bi_engineer,
         run_frontend_engineer,
         run_qa_auditor,
     )
@@ -50,6 +52,7 @@ class OrgState(TypedDict):
     feature_request: str
     blueprint: str
     backend_summary: str
+    bi_summary: str
     frontend_summary: str
     qa_report: str
     qa_passed: bool
@@ -60,14 +63,14 @@ MAX_QA_RETRIES = 3
 
 
 def architect_node(state: OrgState) -> dict:
-    print("\n🏛️  [1/4] Architect scanning Daily Close codebase & designing blueprint...")
+    print("\n🏛️  [1/5] Architect scanning Daily Close codebase & designing blueprint...")
     blueprint = run_architect(state["feature_request"])
     return {"blueprint": blueprint}
 
 
 def backend_node(state: OrgState) -> dict:
     attempt = state.get("retry_count", 0) + 1
-    print(f"\n⚙️  [2/4] Backend Engineer implementing FastAPI/SQLAlchemy/Alembic (Attempt {attempt})...")
+    print(f"\n⚙️  [2/5] Backend Engineer implementing FastAPI/SQLAlchemy/Alembic (Attempt {attempt})...")
     feedback = "" if state.get("qa_passed", True) else state.get("qa_report", "")
     summary = run_backend_engineer(
         feature_request=state["feature_request"],
@@ -77,22 +80,36 @@ def backend_node(state: OrgState) -> dict:
     return {"backend_summary": summary}
 
 
-def frontend_node(state: OrgState) -> dict:
+def bi_node(state: OrgState) -> dict:
     attempt = state.get("retry_count", 0) + 1
-    print(f"\n📱 [3/4] PWA Engineer implementing mobile-first React/TS offline flow (Attempt {attempt})...")
+    print(f"\n📊 [3/5] BI Engineer building read-only insights & next-action logic (Attempt {attempt})...")
     feedback = "" if state.get("qa_passed", True) else state.get("qa_report", "")
-    summary = run_frontend_engineer(
+    summary = run_bi_engineer(
         feature_request=state["feature_request"],
         blueprint=state["blueprint"],
+        qa_feedback=feedback,
+    )
+    return {"bi_summary": summary}
+
+
+def frontend_node(state: OrgState) -> dict:
+    attempt = state.get("retry_count", 0) + 1
+    print(f"\n📱 [4/5] PWA Engineer implementing mobile-first React/TS offline flow (Attempt {attempt})...")
+    feedback = "" if state.get("qa_passed", True) else state.get("qa_report", "")
+    enriched_blueprint = f"{state['blueprint']}\n\nBI & INSIGHTS ENDPOINTS:\n{state['bi_summary']}"
+    summary = run_frontend_engineer(
+        feature_request=state["feature_request"],
+        blueprint=enriched_blueprint,
         qa_feedback=feedback,
     )
     return {"frontend_summary": summary}
 
 
 def qa_node(state: OrgState) -> dict:
-    print("\n🔍 [4/4] QA Auditor running pytest, alembic check, tsc, and PWA build...")
+    print("\n🔍 [5/5] QA Auditor running pytest, alembic check, tsc, and PWA build...")
     dev_summary = (
         f"BACKEND CHANGES:\n{state['backend_summary']}\n\n"
+        f"BI & INSIGHTS CHANGES:\n{state['bi_summary']}\n\n"
         f"FRONTEND CHANGES:\n{state['frontend_summary']}"
     )
     report = run_qa_auditor(
@@ -124,12 +141,14 @@ def build_org_graph():
 
     workflow.add_node("architect", architect_node)
     workflow.add_node("backend", backend_node)
+    workflow.add_node("bi", bi_node)
     workflow.add_node("frontend", frontend_node)
     workflow.add_node("qa", qa_node)
 
     workflow.add_edge(START, "architect")
     workflow.add_edge("architect", "backend")
-    workflow.add_edge("backend", "frontend")
+    workflow.add_edge("backend", "bi")
+    workflow.add_edge("bi", "frontend")
     workflow.add_edge("frontend", "qa")
     workflow.add_conditional_edges("qa", route_after_qa, {"backend": "backend", END: END})
 
@@ -149,6 +168,7 @@ if __name__ == "__main__":
             "feature_request": ticket,
             "blueprint": "",
             "backend_summary": "",
+            "bi_summary": "",
             "frontend_summary": "",
             "qa_report": "",
             "qa_passed": True,

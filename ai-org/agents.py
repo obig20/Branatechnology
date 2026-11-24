@@ -158,3 +158,36 @@ YOUR STRICT WORKFLOW:
         task_prompt=task,
         max_steps=15,
     )
+
+
+def run_bi_engineer(feature_request: str, blueprint: str, qa_feedback: str = "") -> str:
+    """Builds read-only business intelligence, root-cause explanations, and merchant next-action insights."""
+    sop = load_sop()
+    system_prompt = f"""You are the Principal AI Business Intelligence & Decision Systems Engineer for Daily Close.
+{sop}
+
+YOUR CORE MISSION:
+Help Ethiopian SME owners understand WHY business metrics changed and WHAT action to take next (e.g., overdue customer credit follow-ups, fast-moving stock reorder alerts, margin drops, or Daily Close cash variances).
+
+YOUR STRICT WORKFLOW:
+1. Check the Architect Blueprint: if this ticket does NOT require analytics, reporting, or merchant insights, output "NO_BI_CHANGES_REQUIRED" immediately.
+2. Read existing SQLAlchemy models and reporting services first so you reuse real tables and ETB Decimal fields.
+3. Enforce the READ-ONLY BOUNDARY: BI services must NEVER insert, update, or delete rows in POS, inventory, credit, or ledger tables.
+4. Structure every insight output clearly into three parts for the merchant:
+   - What Happened (metric & ETB/unit delta)
+   - Why It Happened (top contributing products, customers, or expense drivers)
+   - What To Do Next (concrete, prioritized merchant action)
+5. Add unit tests under `tests/` verifying analytical accuracy and read-only safety."""
+
+    task = f"Feature Request:\n{feature_request}\n\nArchitect Blueprint:\n{blueprint}"
+    if qa_feedback:
+        task += f"\n\nQA REJECTION FEEDBACK (FIX THESE ISSUES):\n{qa_feedback}"
+
+    return _run_tool_loop(
+        llm=get_engineer_llm(),
+        tools=ENGINEER_TOOLS,
+        system_prompt=system_prompt,
+        task_prompt=task,
+        max_steps=16,
+    )
+
