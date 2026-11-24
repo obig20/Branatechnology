@@ -114,6 +114,7 @@ def _setup_daily_close_data(db_session: Session, tenant_id: uuid.UUID, user_id: 
             POSTenderInput(payment_method="credit", amount_santim=25000),
         ],
         retailer_id=cust.id,
+        checkout_date=shift_date,
     )
 
     # 4. In-person Cash credit repayment collected today: 150 ETB (15,000 santim)
@@ -268,7 +269,7 @@ def test_daily_close_variance_owner_note_required_and_succeeds(
     res_owner_ok = auth_client_owner.post("/api/v1/daily-close/submit", json=payload_owner_valid)
     assert res_owner_ok.status_code == 200, res_owner_ok.text
     data = res_owner_ok.json()
-    assert data["cashVarianceEtb"] == 330.0 or data["cashVarianceEtb"] != 0
+    assert data["cashVarianceEtb"] == -70.0
     assert "petty cash" in data["varianceReasonNote"]
 
 

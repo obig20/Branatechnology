@@ -112,6 +112,7 @@ def execute_pos_checkout(
     discount_santim: int = 0,
     warehouse_id: uuid.UUID | None = None,
     notes: str | None = None,
+    checkout_date: date | None = None,
 ) -> POSCheckoutResult:
     """
     Executes an atomic POS checkout:
@@ -259,7 +260,7 @@ def execute_pos_checkout(
             retailer = _get_or_create_walkin_retailer(session, tenant_id)
 
     now_utc = datetime.now(timezone.utc)
-    today_date = now_utc.date()
+    today_date = checkout_date or now_utc.date()
 
     # 6. Allocate Unique Invoice Number
     inv_num = f"INV-POS-{today_date:%y%m%d}-{secrets.token_hex(3).upper()}"
