@@ -35,6 +35,14 @@ from app.api.v1.schemas import (
     DisputeIn,
     InvoiceAllocationOut,
     OkOut,
+    POSCheckoutIn,
+    POSCheckoutOut,
+    POSProductLookupOut,
+    POSShiftSummaryOut,
+    POSStockAlertOut,
+    POSTenderShareOut,
+    POSTenderSummaryOut,
+    POSTopSKUOut,
     RepaymentIn,
     RepaymentOut,
     ReviewItemOut,
@@ -61,7 +69,17 @@ from app.kernel.credits import (
     RetailerNotFoundError,
     record_credit_repayment,
 )
+from app.kernel.pos import (
+    POSItemInput,
+    POSPermissionError,
+    POSTenderInput,
+    POSValidationError,
+    execute_pos_checkout,
+)
+from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
+from app.inventory.service import get_product_by_barcode, get_product_by_sku, get_total_stock_on_hand
 from app.reports.credit_insights import compute_credit_insights
+from app.reports.pos_shift_intelligence import compute_pos_shift_intelligence
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
 from app.kernel.tenant import set_tenant
 
@@ -474,4 +492,194 @@ def get_credit_insights(
         riskTier=insights.risk_tier,
         nextRecommendedAction=insights.next_recommended_action,
     )
+
+
+# ---------------------------------------------------------------------------
+# H. Point of Sale (POS) Checkout, Barcode Lookup & Shift BI
+# ---------------------------------------------------------------------------
+@router.post("/pos/checkout", response_model=POSCheckoutOut)
+def pos_checkout(
+    body: POSCheckoutIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Atomic POS checkout supporting barcode items, split payment tenders,
+    and automatic inventory stock deduction.
+    """
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    # Convert items
+    domain_items: list[POSItemInput] = []
+    for it in body.items:
+        prod_id = _parse_uuid(it.productId, "productId")
+        unit_price_santim = etb_to_santim(it.unitPrice) if it.unitPrice is not None else None
+        domain_items.append(
+            POSItemInput(
+                product_id=prod_id,
+                quantity=it.quantity,
+                unit_price_santim=unit_price_santim,
+            )
+        )
+
+    # Convert tenders
+    domain_tenders: list[POSTenderInput] = []
+    for t in body.tenders:
+        amt_santim = etb_to_santim(t.amount)
+        domain_tenders.append(
+            POSTenderInput(
+                payment_method=t.paymentMethod,
+                amount_santim=amt_santim,
+                reference=t.reference,
+            )
+        )
+
+    # Retailer and warehouse UUIDs
+    retailer_uuid = _parse_uuid(body.shopId, "shopId") if body.shopId else None
+    warehouse_uuid = _parse_uuid(body.warehouseId, "warehouseId") if body.warehouseId else None
+    discount_santim = etb_to_santim(body.discount) if body.discount > 0 else 0
+
+    try:
+        result = execute_pos_checkout(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user.role,
+            idempotency_key=body.idempotencyKey,
+            items=domain_items,
+            tenders=domain_tenders,
+            retailer_id=retailer_uuid,
+            discount_santim=discount_santim,
+            warehouse_id=warehouse_uuid,
+            notes=body.notes,
+        )
+    except POSValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except POSPermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except InsufficientStockError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except ProductNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    session.commit()
+
+    return POSCheckoutOut(
+        ok=True,
+        invoiceId=str(result.invoice_id),
+        invoiceNumber=result.invoice_number,
+        subtotalEtb=santim_to_etb(result.subtotal_santim),
+        discountEtb=santim_to_etb(result.discount_santim),
+        totalEtb=santim_to_etb(result.total_santim),
+        tenders=POSTenderSummaryOut(
+            cashEtb=santim_to_etb(result.tenders.cash_santim),
+            telebirrEtb=santim_to_etb(result.tenders.telebirr_santim),
+            cbeEtb=santim_to_etb(result.tenders.cbe_santim),
+            creditEtb=santim_to_etb(result.tenders.credit_santim),
+        ),
+        creditRemainingEtb=santim_to_etb(result.credit_remaining_santim),
+        itemsCount=result.items_count,
+        isIdempotentReplay=result.is_idempotent_replay,
+    )
+
+
+@router.get("/pos/products/lookup", response_model=POSProductLookupOut)
+def pos_product_lookup(
+    code: str,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Fast product lookup by barcode or SKU for POS scanning (<50ms).
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    clean_code = code.strip()
+    if not clean_code:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Code is required.")
+
+    # Try barcode first, then SKU
+    prod = get_product_by_barcode(session, tenant.id, clean_code)
+    if not prod:
+        prod = get_product_by_sku(session, tenant.id, clean_code)
+
+    if not prod:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No product found for code '{clean_code}'.")
+
+    on_hand = get_total_stock_on_hand(session, tenant.id, prod.id)
+
+    return POSProductLookupOut(
+        id=str(prod.id),
+        sku=prod.sku,
+        barcode=prod.barcode,
+        name=prod.name,
+        baseUom=prod.base_uom,
+        sellingPriceEtb=santim_to_etb(prod.selling_price_santim),
+        costPriceEtb=santim_to_etb(prod.cost_price_santim),
+        onHand=on_hand,
+    )
+
+
+@router.get("/pos/shift-summary", response_model=POSShiftSummaryOut)
+def pos_shift_summary(
+    date_str: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    BI summary of daily POS shift: tender mix (Cash vs Mobile Money vs Credit),
+    top-selling SKUs, and stock velocity reorder alerts.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    shift_d = None
+    if date_str:
+        try:
+            shift_d = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    report = compute_pos_shift_intelligence(session, tenant_id=tenant.id, shift_date=shift_d)
+
+    return POSShiftSummaryOut(
+        shiftDate=report.shift_date.isoformat(),
+        totalSalesEtb=report.total_sales_etb,
+        totalTransactions=report.total_transactions,
+        tenderBreakdown=[
+            POSTenderShareOut(
+                paymentMethod=t.payment_method,
+                totalEtb=t.total_etb,
+                percentageShare=t.percentage_share,
+            )
+            for t in report.tender_breakdown
+        ],
+        topSellingSkus=[
+            POSTopSKUOut(
+                productId=str(s.product_id),
+                sku=s.sku,
+                name=s.name,
+                unitsSold=s.units_sold,
+                revenueEtb=s.revenue_etb,
+            )
+            for s in report.top_selling_skus
+        ],
+        stockAlerts=[
+            POSStockAlertOut(
+                productId=str(a.product_id),
+                sku=a.sku,
+                name=a.name,
+                onHand=a.on_hand,
+                minStockLevel=a.min_stock_level,
+                urgency=a.urgency,
+                recommendation=a.recommendation,
+            )
+            for a in report.stock_alerts
+        ],
+    )
+
 

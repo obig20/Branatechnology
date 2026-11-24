@@ -1,0 +1,399 @@
+"""
+app/kernel/pos.py
+
+Point of Sale (POS) domain service for atomic barcode checkout, split payment tenders,
+and immediate inventory stock deduction.
+Enforces:
+  - Rule 1: Integer Santim Math (BigInteger, never float).
+  - Rule 2: Evidence Ladder (L2 digital, L3 cash).
+  - Rule 3 & 8: Multi-tenant RLS isolation (set_tenant).
+  - Rule 4: Append-only audit logging (pos.sale_completed).
+  - Idempotency: Duplicate idempotency_key returns existing checkout without re-deducting stock.
+  - Inventory consistency: Atomic stock deduction via dispatch_stock.
+"""
+
+from __future__ import annotations
+
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Any, Sequence
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
+from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product
+from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, MatchTier, PaymentState
+from app.kernel.events import append_event
+from app.kernel.models import Event, Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, Warehouse
+from app.kernel.money import validate_santim
+from app.kernel.tenant import set_tenant
+
+
+class POSValidationError(ValueError):
+    """Raised when POS cart or tender math is invalid."""
+
+
+class POSPermissionError(PermissionError):
+    """Raised when an operation exceeds user's role permissions (e.g. excessive discount)."""
+
+
+@dataclass
+class POSItemInput:
+    product_id: uuid.UUID
+    quantity: int
+    unit_price_santim: int | None = None
+
+
+@dataclass
+class POSTenderInput:
+    payment_method: str  # 'cash', 'telebirr', 'cbe', 'credit'
+    amount_santim: int
+    reference: str | None = None
+
+
+@dataclass
+class POSTenderSummary:
+    cash_santim: int = 0
+    telebirr_santim: int = 0
+    cbe_santim: int = 0
+    credit_santim: int = 0
+
+
+@dataclass
+class POSCheckoutResult:
+    invoice_id: uuid.UUID
+    invoice_number: str
+    tenant_id: uuid.UUID
+    subtotal_santim: int
+    discount_santim: int
+    total_santim: int
+    tenders: POSTenderSummary
+    credit_remaining_santim: int
+    items_count: int
+    created_at: datetime
+    is_idempotent_replay: bool = False
+
+
+def _get_or_create_walkin_retailer(session: Session, tenant_id: uuid.UUID) -> Retailer:
+    """Finds or creates a standard 'Walk-in Retail Customer' for anonymous POS cash/digital sales."""
+    ret = session.execute(
+        select(Retailer).where(
+            Retailer.tenant_id == tenant_id,
+            Retailer.name == "Walk-in Retail Customer",
+        )
+    ).scalar_one_or_none()
+    if ret:
+        return ret
+    ret = Retailer(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="Walk-in Retail Customer",
+        phone=None,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(ret)
+    session.flush()
+    return ret
+
+
+def execute_pos_checkout(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    user_role: str,
+    idempotency_key: str,
+    items: list[POSItemInput],
+    tenders: list[POSTenderInput],
+    retailer_id: uuid.UUID | None = None,
+    discount_santim: int = 0,
+    warehouse_id: uuid.UUID | None = None,
+    notes: str | None = None,
+) -> POSCheckoutResult:
+    """
+    Executes an atomic POS checkout:
+    1. Validates items, prices, discounts, and tender sum == total.
+    2. Enforces idempotency via row_key = pos_{idempotency_key}.
+    3. Creates Invoice and InvoiceItems.
+    4. Deducts inventory stock via dispatch_stock.
+    5. Records split payment lines and matches.
+    6. Emits pos.sale_completed audit event.
+    """
+    set_tenant(session, tenant_id)
+
+    clean_idemp = idempotency_key.strip()
+    if not clean_idemp:
+        raise POSValidationError("Idempotency key is required.")
+
+    if not items:
+        raise POSValidationError("POS cart cannot be empty.")
+
+    # 1. Idempotency Check: look for existing pos event with this idempotency key
+    pos_row_key = f"pos_{clean_idemp}"
+    existing_line = session.execute(
+        select(PaymentLine).where(
+            PaymentLine.tenant_id == tenant_id,
+            PaymentLine.row_key.like(f"{pos_row_key}%"),
+        )
+    ).scalars().first()
+
+    if existing_line and existing_line.payment_matches:
+        match = existing_line.payment_matches[0]
+        inv = match.invoice
+        # Existing sale found - return idempotent summary
+        tender_sum = POSTenderSummary()
+        all_lines = session.execute(
+            select(PaymentLine).where(
+                PaymentLine.tenant_id == tenant_id,
+                PaymentLine.row_key.like(f"{pos_row_key}%"),
+            )
+        ).scalars().all()
+        for line in all_lines:
+            if "cash" in (line.row_key or ""):
+                tender_sum.cash_santim += line.amount_santim
+            elif "telebirr" in (line.row_key or ""):
+                tender_sum.telebirr_santim += line.amount_santim
+            elif "cbe" in (line.row_key or ""):
+                tender_sum.cbe_santim += line.amount_santim
+
+        rem = inv.amount_santim - (tender_sum.cash_santim + tender_sum.telebirr_santim + tender_sum.cbe_santim)
+        tender_sum.credit_santim = max(0, rem)
+
+        return POSCheckoutResult(
+            invoice_id=inv.id,
+            invoice_number=inv.invoice_number,
+            tenant_id=tenant_id,
+            subtotal_santim=inv.amount_santim + discount_santim,
+            discount_santim=discount_santim,
+            total_santim=inv.amount_santim,
+            tenders=tender_sum,
+            credit_remaining_santim=max(0, rem),
+            items_count=len(inv.items) if inv.items else len(items),
+            created_at=inv.created_at,
+            is_idempotent_replay=True,
+        )
+
+    # 2. Resolve warehouse
+    if not warehouse_id:
+        primary_wh = get_primary_warehouse(session, tenant_id)
+        if not primary_wh:
+            # Fallback to any active warehouse
+            primary_wh = session.execute(
+                select(Warehouse).where(Warehouse.tenant_id == tenant_id, Warehouse.is_active.is_(True))
+            ).scalars().first()
+            if not primary_wh:
+                raise POSValidationError("No active warehouse found for inventory stock dispatch.")
+        warehouse_id = primary_wh.id
+
+    # 3. Calculate Cart Subtotal & Validate Items
+    cart_subtotal_santim = 0
+    resolved_items = []
+    for it in items:
+        if it.quantity <= 0:
+            raise POSValidationError(f"Item quantity must be > 0. Got {it.quantity}.")
+        prod = get_product(session, tenant_id, it.product_id)
+        if not prod:
+            raise ProductNotFoundError(f"Product {it.product_id} not found.")
+        unit_price = it.unit_price_santim if it.unit_price_santim is not None else prod.selling_price_santim
+        validate_santim(unit_price, allow_zero=False)
+        line_subtotal = it.quantity * unit_price
+        cart_subtotal_santim += line_subtotal
+        resolved_items.append((prod, it.quantity, unit_price, line_subtotal))
+
+    # Validate Discount
+    if discount_santim < 0:
+        raise POSValidationError("Discount cannot be negative.")
+    if discount_santim > cart_subtotal_santim:
+        raise POSValidationError("Discount cannot exceed cart subtotal.")
+
+    # RBAC: Discount > 10% requires manager or owner
+    if discount_santim > (cart_subtotal_santim * 0.10):
+        if user_role.lower() not in ("manager", "owner", "admin"):
+            raise POSPermissionError("Manual discount exceeding 10% requires Manager or Owner privilege.")
+
+    cart_total_santim = cart_subtotal_santim - discount_santim
+
+    # 4. Validate Split Tenders
+    tender_summary = POSTenderSummary()
+    total_tender_santim = 0
+    for t in tenders:
+        m = t.payment_method.strip().lower()
+        amt = validate_santim(t.amount_santim, allow_zero=False)
+        total_tender_santim += amt
+        if m == "cash":
+            tender_summary.cash_santim += amt
+        elif m in ("telebirr", "tb"):
+            tender_summary.telebirr_santim += amt
+        elif m in ("cbe", "cbe_birr", "cbebirr"):
+            tender_summary.cbe_santim += amt
+        elif m == "credit":
+            tender_summary.credit_santim += amt
+        else:
+            raise POSValidationError(f"Unsupported payment tender method: '{t.payment_method}'.")
+
+    if total_tender_santim != cart_total_santim:
+        raise POSValidationError(
+            f"Split tenders sum ({total_tender_santim} santim) must equal cart total ({cart_total_santim} santim)."
+        )
+
+    # 5. Customer Resolution
+    if tender_summary.credit_santim > 0:
+        if not retailer_id:
+            raise POSValidationError("A customer account (retailer_id) is required when charging to a credit tab.")
+        retailer = session.execute(
+            select(Retailer).where(Retailer.id == retailer_id, Retailer.tenant_id == tenant_id)
+        ).scalar_one_or_none()
+        if not retailer:
+            raise POSValidationError(f"Customer {retailer_id} not found.")
+    else:
+        if retailer_id:
+            retailer = session.execute(
+                select(Retailer).where(Retailer.id == retailer_id, Retailer.tenant_id == tenant_id)
+            ).scalar_one_or_none()
+            if not retailer:
+                retailer = _get_or_create_walkin_retailer(session, tenant_id)
+        else:
+            retailer = _get_or_create_walkin_retailer(session, tenant_id)
+
+    now_utc = datetime.now(timezone.utc)
+    today_date = now_utc.date()
+
+    # 6. Allocate Unique Invoice Number
+    inv_num = f"INV-POS-{today_date:%y%m%d}-{secrets.token_hex(3).upper()}"
+    inv_state = (
+        InvoiceState.SETTLED.value
+        if tender_summary.credit_santim == 0
+        else (InvoiceState.OPEN.value if total_tender_santim == tender_summary.credit_santim else InvoiceState.PARTIALLY_PAID.value)
+    )
+
+    invoice = Invoice(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        invoice_number=inv_num,
+        retailer_id=retailer.id,
+        amount_santim=cart_total_santim,
+        issued_date=today_date,
+        due_date=today_date if tender_summary.credit_santim == 0 else today_date.replace(day=min(today_date.day + 7, 28)),
+        state=inv_state,
+        created_at=now_utc,
+        created_by=user_id,
+    )
+    session.add(invoice)
+    session.flush()
+
+    # 7. Create Invoice Items and Atomically Dispatch Inventory Stock
+    for prod, qty, unit_price, line_subtotal in resolved_items:
+        gross_profit = line_subtotal - (qty * prod.cost_price_santim)
+        item_row = InvoiceItem(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            invoice_id=invoice.id,
+            product_id=prod.id,
+            quantity=qty,
+            uom=prod.base_uom,
+            unit_price_santim=unit_price,
+            unit_cost_santim=prod.cost_price_santim,
+            subtotal_santim=line_subtotal,
+            gross_profit_santim=gross_profit,
+        )
+        session.add(item_row)
+
+        # Atomic stock dispatch
+        dispatch_stock(
+            session,
+            tenant_id=tenant_id,
+            product_id=prod.id,
+            warehouse_id=warehouse_id,
+            quantity=qty,
+            invoice_id=invoice.id,
+            actor_id=user_id,
+            reason=f"POS Sale {inv_num}",
+        )
+
+    # 8. Record Immediate Payment Lines & Matches for Non-Credit Tenders
+    for t in tenders:
+        m = t.payment_method.strip().lower()
+        if m == "credit" or t.amount_santim <= 0:
+            continue
+
+        evidence = (
+            EvidenceLevel.L2.value
+            if (m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr") and t.reference)
+            else EvidenceLevel.L3.value
+        )
+        t_row_key = f"{pos_row_key}_{m}_{secrets.token_hex(2)}"
+
+        payment_line = PaymentLine(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            source_ref=f"POS-{m.upper()}-{t.reference or clean_idemp[:6]}",
+            row_key=t_row_key,
+            amount_santim=t.amount_santim,
+            value_date=today_date,
+            counterparty_name=retailer.name,
+            raw_reference=t.reference or f"POS checkout tender via {m}",
+            evidence_level=evidence,
+            state=PaymentState.CONFIRMED.value,
+            is_previously_reversed=False,
+            created_at=now_utc,
+        )
+        session.add(payment_line)
+        session.flush()
+
+        match = PaymentMatch(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            payment_line_id=payment_line.id,
+            invoice_id=invoice.id,
+            matched_santim=t.amount_santim,
+            tier=MatchTier.TIER_A.value,
+            state=MatchState.CONFIRMED.value,
+            confirmed_by=user_id,
+            confirmed_at=now_utc,
+            created_at=now_utc,
+        )
+        session.add(match)
+
+    # 9. Append-Only Audit Event
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="pos.sale_completed",
+        aggregate_type="invoice",
+        aggregate_id=invoice.id,
+        actor_id=user_id,
+        payload={
+            "invoice_number": inv_num,
+            "idempotency_key": clean_idemp,
+            "retailer_id": str(retailer.id),
+            "cart_subtotal_santim": cart_subtotal_santim,
+            "discount_santim": discount_santim,
+            "cart_total_santim": cart_total_santim,
+            "items_count": len(resolved_items),
+            "tender_summary": {
+                "cash_santim": tender_summary.cash_santim,
+                "telebirr_santim": tender_summary.telebirr_santim,
+                "cbe_santim": tender_summary.cbe_santim,
+                "credit_santim": tender_summary.credit_santim,
+            },
+            "warehouse_id": str(warehouse_id),
+            "notes": notes,
+        },
+    )
+
+    return POSCheckoutResult(
+        invoice_id=invoice.id,
+        invoice_number=inv_num,
+        tenant_id=tenant_id,
+        subtotal_santim=cart_subtotal_santim,
+        discount_santim=discount_santim,
+        total_santim=cart_total_santim,
+        tenders=tender_summary,
+        credit_remaining_santim=tender_summary.credit_santim,
+        items_count=len(resolved_items),
+        created_at=now_utc,
+        is_idempotent_replay=False,
+    )

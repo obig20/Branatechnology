@@ -141,3 +141,100 @@ class CreditInsightsOut(BaseModel):
     riskTier: str
     nextRecommendedAction: str
 
+
+# ---------------------------------------------------------------------------
+# POS Checkout & Split Payment schemas
+# ---------------------------------------------------------------------------
+
+class POSItemIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    productId: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(gt=0, le=100_000)
+    unitPrice: float | None = Field(default=None, gt=0, le=1_000_000_000)
+
+
+class POSTenderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paymentMethod: str = Field(min_length=1, max_length=32)
+    amount: float = Field(gt=0, le=1_000_000_000)
+    reference: str | None = Field(default=None, max_length=255)
+
+
+class POSCheckoutIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotencyKey: str = Field(min_length=1, max_length=128)
+    items: list[POSItemIn] = Field(min_length=1, max_length=100)
+    tenders: list[POSTenderIn] = Field(min_length=1, max_length=10)
+    shopId: str | None = Field(default=None, max_length=64)
+    discount: float = Field(default=0.0, ge=0.0, le=1_000_000_000)
+    warehouseId: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class POSTenderSummaryOut(BaseModel):
+    cashEtb: float = 0.0
+    telebirrEtb: float = 0.0
+    cbeEtb: float = 0.0
+    creditEtb: float = 0.0
+
+
+class POSCheckoutOut(BaseModel):
+    ok: bool = True
+    invoiceId: str
+    invoiceNumber: str
+    subtotalEtb: float
+    discountEtb: float
+    totalEtb: float
+    tenders: POSTenderSummaryOut
+    creditRemainingEtb: float
+    itemsCount: int
+    isIdempotentReplay: bool = False
+
+
+class POSProductLookupOut(BaseModel):
+    id: str
+    sku: str
+    barcode: str | None
+    name: str
+    baseUom: str
+    sellingPriceEtb: float
+    costPriceEtb: float
+    onHand: int
+
+
+class POSTenderShareOut(BaseModel):
+    paymentMethod: str
+    totalEtb: float
+    percentageShare: float
+
+
+class POSTopSKUOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    unitsSold: int
+    revenueEtb: float
+
+
+class POSStockAlertOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    onHand: int
+    minStockLevel: int
+    urgency: str
+    recommendation: str
+
+
+class POSShiftSummaryOut(BaseModel):
+    shiftDate: str
+    totalSalesEtb: float
+    totalTransactions: int
+    tenderBreakdown: list[POSTenderShareOut]
+    topSellingSkus: list[POSTopSKUOut]
+    stockAlerts: list[POSStockAlertOut]
+
+
