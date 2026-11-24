@@ -369,4 +369,33 @@ class DigitalLeakageAuditOut(BaseModel):
     unverifiedLines: list[UnverifiedPaymentQueueItemOut]
 
 
+class POSCatalogProductItem(BaseModel):
+    id: str
+    sku: str
+    barcode: str | None = None
+    name: str
+    retailPriceSantim: int
+    retailPriceEtb: float
+    costPriceSantim: int
+    quantityOnHand: int
+    minStockLevel: int
+    updatedAt: str
+
+
+class POSCatalogCustomerItem(BaseModel):
+    id: str
+    name: str
+    phone: str | None = None
+    openBalanceSantim: int
+    openBalanceEtb: float
+    updatedAt: str
+
+
+class POSCatalogSyncOut(BaseModel):
+    products: list[POSCatalogProductItem]
+    customers: list[POSCatalogCustomerItem]
+    serverTime: str
+
+
+
 

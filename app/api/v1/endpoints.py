@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1 import review
@@ -61,10 +61,14 @@ from app.api.v1.schemas import (
     DigitalVerifyOut,
     UnverifiedPaymentQueueItemOut,
     DigitalLeakageAuditOut,
+    POSCatalogCustomerItem,
+    POSCatalogProductItem,
+    POSCatalogSyncOut,
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
-from app.kernel.models import Retailer, RetailerConfirmationToken
+from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel
+from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
 from app.kernel.retailer_confirmation import (
     DisputeReasonCode,
@@ -650,6 +654,92 @@ def pos_product_lookup(
         costPriceEtb=santim_to_etb(prod.cost_price_santim),
         onHand=on_hand,
     )
+
+
+@router.get("/pos/catalog-sync", response_model=POSCatalogSyncOut)
+def pos_catalog_sync(
+    updated_since: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Lightweight delta/full catalog sync endpoint for offline-first PWA caching:
+    - Products: active items with barcodes, SKUs, santim prices, and total on-hand stock.
+    - Customers: active shops with outstanding credit balances in integer santim.
+    - Cursor timestamp: serverTime in ISO 8601 UTC.
+    Strictly enforces PostgreSQL RLS (set_tenant).
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    since_dt: datetime | None = None
+    if updated_since:
+        clean_since = updated_since.strip().replace(" ", "+").replace("Z", "+00:00")
+        try:
+            since_dt = datetime.fromisoformat(clean_since)
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid updated_since format. Expected ISO 8601.")
+
+    now_utc = datetime.now(timezone.utc)
+
+    # 1. Products Query
+    prod_query = select(Product).where(Product.tenant_id == tenant.id, Product.is_active == True)
+    if since_dt:
+        prod_query = prod_query.where(Product.updated_at >= since_dt)
+    prod_query = prod_query.order_by(Product.name.asc())
+    products = session.execute(prod_query).scalars().all()
+
+    # Pre-aggregate stock on hand across all warehouses for this tenant in one query
+    stock_query = (
+        select(StockLevel.product_id, func.coalesce(func.sum(StockLevel.quantity_on_hand), 0))
+        .where(StockLevel.tenant_id == tenant.id)
+        .group_by(StockLevel.product_id)
+    )
+    stock_map = dict(session.execute(stock_query).all())
+
+    product_items = [
+        POSCatalogProductItem(
+            id=str(p.id),
+            sku=p.sku,
+            barcode=p.barcode,
+            name=p.name,
+            retailPriceSantim=p.selling_price_santim,
+            retailPriceEtb=santim_to_etb(p.selling_price_santim),
+            costPriceSantim=p.cost_price_santim,
+            quantityOnHand=stock_map.get(p.id, 0),
+            minStockLevel=p.min_stock_level,
+            updatedAt=p.updated_at.isoformat(),
+        )
+        for p in products
+    ]
+
+    # 2. Customers / Retailers with Outstanding Credit Balances
+    report = generate_aging_report(session, tenant_id=tenant.id, as_of_date=now_utc.date())
+    summaries = {s.retailer_id: s for s in report.retailers}
+
+    retailer_query = select(Retailer).where(Retailer.tenant_id == tenant.id).order_by(Retailer.name.asc())
+    retailers = session.execute(retailer_query).scalars().all()
+
+    customer_items = []
+    for r in retailers:
+        open_santim = summaries[r.id].total_outstanding_santim if r.id in summaries else 0
+        customer_items.append(
+            POSCatalogCustomerItem(
+                id=str(r.id),
+                name=r.name,
+                phone=r.phone,
+                openBalanceSantim=open_santim,
+                openBalanceEtb=santim_to_etb(open_santim),
+                updatedAt=r.created_at.isoformat(),
+            )
+        )
+
+    return POSCatalogSyncOut(
+        products=product_items,
+        customers=customer_items,
+        serverTime=now_utc.isoformat(),
+    )
+
 
 
 @router.get("/pos/shift-summary", response_model=POSShiftSummaryOut)
