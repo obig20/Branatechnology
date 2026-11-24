@@ -80,6 +80,16 @@ def to_etb(santim: Santim) -> str:
     return f"{sign}{birr}.{cents:02d} ETB"
 
 
+def santim_to_etb(santim: Santim) -> float:
+    """
+    Convert a santim integer to a float ETB value for API serialization boundary.
+    """
+    if not isinstance(santim, int):
+        raise TypeError(f"santim_to_etb expects int santim, got {type(santim).__name__!r}")
+    return round(santim / 100, 2)
+
+
+
 def format_money(santim: Santim, include_currency: bool = True) -> str:
     """
     Format integer santim with thousands separators and optional ETB currency symbol.

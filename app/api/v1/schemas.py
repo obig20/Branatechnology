@@ -96,3 +96,48 @@ class AuthOut(BaseModel):
     ok: bool = True
     token: str
     user: UserOut
+
+
+# ---------------------------------------------------------------------------
+# Credit Repayment schemas
+# ---------------------------------------------------------------------------
+
+class RepaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shopId: str = Field(min_length=1, max_length=64)
+    amount: float = Field(gt=0, le=1_000_000_000, allow_inf_nan=False)
+    paymentMethod: str = Field(default="cash", min_length=1, max_length=32)
+    idempotencyKey: str = Field(min_length=1, max_length=128)
+    reference: str | None = Field(default=None, max_length=255)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class InvoiceAllocationOut(BaseModel):
+    invoiceId: str
+    invoiceNumber: str
+    allocatedEtb: float
+    remainingEtb: float
+    state: str
+
+
+class RepaymentOut(BaseModel):
+    ok: bool = True
+    repaymentId: str
+    amountEtb: float
+    paymentMethod: str
+    allocatedInvoices: list[InvoiceAllocationOut]
+    customerOutstandingEtb: float
+
+
+class CreditInsightsOut(BaseModel):
+    retailerId: str
+    retailerName: str
+    totalCreditExtendedEtb: float
+    totalRepaidEtb: float
+    currentOutstandingEtb: float
+    recoveryRatePercent: float
+    overdueInvoicesCount: int
+    riskTier: str
+    nextRecommendedAction: str
+

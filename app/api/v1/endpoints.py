@@ -30,9 +30,13 @@ from app.api.v1.queries import build_dashboard, build_shop_list, compute_retaile
 from app.api.v1.schemas import (
     ApproveIn,
     BalanceOut,
+    CreditInsightsOut,
     DashboardOut,
     DisputeIn,
+    InvoiceAllocationOut,
     OkOut,
+    RepaymentIn,
+    RepaymentOut,
     ReviewItemOut,
     SaleIn,
     ShopOut,
@@ -51,6 +55,13 @@ from app.kernel.retailer_confirmation import (
     dispute_retailer_balance,
     validate_confirmation_token,
 )
+from app.kernel.credits import (
+    DuplicateRepaymentError,
+    InvalidRepaymentError,
+    RetailerNotFoundError,
+    record_credit_repayment,
+)
+from app.reports.credit_insights import compute_credit_insights
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
 from app.kernel.tenant import set_tenant
 
@@ -369,3 +380,98 @@ def public_dispute_balance(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     session.commit()
     return OkOut()
+
+
+# ---------------------------------------------------------------------------
+# G. Customer Credit Repayments & BI Insights
+# ---------------------------------------------------------------------------
+@router.post("/credits/repayments", response_model=RepaymentOut)
+def create_repayment(
+    body: RepaymentIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Record an in-person customer credit repayment.
+    Applies payment across open invoices in FIFO order and updates customer balance.
+    """
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    retailer_id = _parse_uuid(body.shopId, "shopId")
+    try:
+        amount_santim = etb_to_santim(body.amount)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    try:
+        result = record_credit_repayment(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            retailer_id=retailer_id,
+            amount_santim=amount_santim,
+            payment_method=body.paymentMethod,
+            idempotency_key=body.idempotencyKey,
+            reference=body.reference,
+            notes=body.notes,
+        )
+    except DuplicateRepaymentError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except RetailerNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except (InvalidRepaymentError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    session.commit()
+
+    return RepaymentOut(
+        ok=True,
+        repaymentId=str(result.repayment_id),
+        amountEtb=santim_to_etb(result.amount_santim),
+        paymentMethod=result.payment_method,
+        allocatedInvoices=[
+            InvoiceAllocationOut(
+                invoiceId=str(a.invoice_id),
+                invoiceNumber=a.invoice_number,
+                allocatedEtb=santim_to_etb(a.allocated_santim),
+                remainingEtb=santim_to_etb(a.remaining_santim),
+                state=a.state,
+            )
+            for a in result.allocations
+        ],
+        customerOutstandingEtb=santim_to_etb(result.total_customer_outstanding_santim),
+    )
+
+
+@router.get("/credits/{shop_id}/insights", response_model=CreditInsightsOut)
+def get_credit_insights(
+    shop_id: str,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Read-only Business Intelligence credit insight for a specific customer.
+    Returns recovery rate, overdue count, risk tier, and recommended merchant action.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    retailer_id = _parse_uuid(shop_id, "shopId")
+    try:
+        insights = compute_credit_insights(session, tenant_id=tenant.id, retailer_id=retailer_id)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return CreditInsightsOut(
+        retailerId=str(insights.retailer_id),
+        retailerName=insights.retailer_name,
+        totalCreditExtendedEtb=insights.total_credit_extended_etb,
+        totalRepaidEtb=insights.total_repaid_etb,
+        currentOutstandingEtb=insights.current_outstanding_etb,
+        recoveryRatePercent=insights.recovery_rate_percent,
+        overdueInvoicesCount=insights.overdue_invoices_count,
+        riskTier=insights.risk_tier,
+        nextRecommendedAction=insights.next_recommended_action,
+    )
+
