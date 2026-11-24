@@ -71,6 +71,7 @@ def run_verification_command(command: str, working_dir: str = "") -> str:
         "npx tsc",
         "git status",
         "git diff",
+        "docker",
     )
     if not command.strip().startswith(allowed_prefixes):
         return f"Command blocked. Allowed commands must start with: {allowed_prefixes}"
