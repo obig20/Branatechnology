@@ -16,6 +16,7 @@ Rules:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import time
 import uuid
 
@@ -24,18 +25,20 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import ApiPrincipal, _bearer_token, api_auth
-from app.api.v1.schemas import AuthOut, LoginIn, OkOut, UserOut
+from app.api.v1.schemas import AuthOut, LoginIn, OkOut, ShopRegisterIn, UserOut
 from app.channels.web.routes import _get_client_ip
+from app.inventory.service import create_warehouse
 from app.kernel.auth import (
     AuthError,
     create_user_session,
+    hash_password,
     normalize_identifier,
     terminate_session,
     verify_password,
 )
 from app.kernel.db import get_session
 from app.kernel.events import append_event
-from app.kernel.models import User
+from app.kernel.models import Tenant, User
 from app.kernel.persistent_rate_limit import (
     check_persistent_rate_limit,
     check_user_soft_throttle,
@@ -248,4 +251,128 @@ async def me(
         ok=True,
         token="",  # We don't re-issue the token on /me
         user=_user_out(principal.user, tenant_name),
+    )
+
+
+@router.post("/register-shop", response_model=AuthOut, status_code=status.HTTP_201_CREATED)
+async def register_shop(
+    body: ShopRegisterIn,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> AuthOut:
+    """
+    Public self-serve shop onboarding: creates isolated Tenant, primary Warehouse,
+    and Owner user, then issues a session token immediately.
+    """
+    client_ip: str = _get_client_ip(request) or "unknown"
+    user_agent: str | None = request.headers.get("User-Agent")
+
+    try:
+        check_persistent_rate_limit(
+            session,
+            key=f"register:ip:{client_ip}",
+            max_requests=_LOGIN_MAX_REQUESTS,
+            window_seconds=_LOGIN_WINDOW_SECONDS,
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many registration attempts. Please wait a minute and try again.",
+        )
+
+    shop_name = body.shopName.strip()
+    owner_name = body.ownerName.strip()
+    normalized = normalize_identifier(body.identifier)
+    if not shop_name or not owner_name or not normalized:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Shop name, owner full name, and email/phone are required.",
+        )
+
+    # Check if identifier already exists globally
+    if session.bind and session.bind.dialect.name == "postgresql":
+        existing = session.execute(
+            text("SELECT id FROM lookup_user_by_identifier(:ident)"),
+            {"ident": normalized},
+        ).first()
+    else:
+        existing = session.execute(
+            select(User.id).where(
+                or_(
+                    func.lower(User.email) == normalized,
+                    User.phone == normalized,
+                )
+            )
+        ).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email or phone already exists.",
+        )
+
+    try:
+        pwd_hash = hash_password(body.password)
+    except AuthError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    now_utc = datetime.now(timezone.utc)
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        name=shop_name,
+        telebirr_account=body.telebirrAccount.strip() if body.telebirrAccount and body.telebirrAccount.strip() else None,
+        cbe_account=body.cbeAccount.strip() if body.cbeAccount and body.cbeAccount.strip() else None,
+        merchant_legal_name=body.merchantLegalName.strip() if body.merchantLegalName and body.merchantLegalName.strip() else owner_name,
+        is_demo=False,
+        created_at=now_utc,
+    )
+    session.add(tenant)
+    session.flush()
+
+    set_tenant(session, tenant.id)
+
+    is_email = "@" in normalized
+    owner = User(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        role="owner",
+        display_name=owner_name,
+        email=normalized if is_email else None,
+        phone=None if is_email else normalized,
+        password_hash=pwd_hash,
+        is_active=True,
+        created_at=now_utc,
+    )
+    session.add(owner)
+    session.flush()
+
+    create_warehouse(
+        session,
+        tenant_id=tenant.id,
+        code="WH-MAIN",
+        name=f"{shop_name} Main",
+        is_primary=True,
+    )
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="tenant.registered",
+        aggregate_type="tenant",
+        aggregate_id=tenant.id,
+        actor_id=owner.id,
+        payload={"shop_name": shop_name, "owner_identifier": normalized},
+    )
+
+    _session, raw_token = create_user_session(
+        session,
+        user=owner,
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )
+    session.commit()
+
+    return AuthOut(
+        ok=True,
+        token=raw_token,
+        user=_user_out(owner, shop_name),
     )

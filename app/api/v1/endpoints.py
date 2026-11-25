@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -80,7 +80,11 @@ from app.api.v1.schemas import (
     RepaymentReceiptOut,
     RetailerCreateIn,
     RetailerCreateOut,
+    RetailerCreditLimitIn,
     ReviewItemOut,
+    TeamMemberIn,
+    TeamMemberOut,
+    TeamMemberUpdateIn,
     SaleIn,
     ShopOut,
     SupplierCreateRequestIn,
@@ -91,7 +95,8 @@ from app.api.v1.schemas import (
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
 from app.kernel.events import append_event
-from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier
+from app.kernel.auth import AuthError, hash_password, normalize_identifier
+from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier, User
 from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
 from app.kernel.retailer_confirmation import (
@@ -112,6 +117,7 @@ from app.kernel.credits import (
 )
 from app.kernel.pos import (
     DuplicatePOSReferenceError,
+    POSCreditLimitError,
     POSItemInput,
     POSPermissionError,
     POSTenderInput,
@@ -227,10 +233,10 @@ def create_retailer_endpoint(
         else:
             clean_phone = digits
 
-    credit_limit_santim = 0
-    if body.creditLimitEtb is not None and body.creditLimitEtb > 0:
+    credit_limit_santim: int | None = None
+    if body.creditLimitEtb is not None and body.creditLimitEtb >= 0:
         try:
-            credit_limit_santim = etb_to_santim(body.creditLimitEtb)
+            credit_limit_santim = etb_to_santim(body.creditLimitEtb) if body.creditLimitEtb > 0 else 0
         except ValueError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
@@ -240,6 +246,7 @@ def create_retailer_endpoint(
         tenant_id=tenant.id,
         name=clean_name,
         phone=clean_phone,
+        credit_limit_santim=credit_limit_santim,
         created_at=now_utc,
     )
     session.add(retailer)
@@ -266,7 +273,212 @@ def create_retailer_endpoint(
         id=str(retailer.id),
         name=retailer.name,
         phone=retailer.phone,
-        creditLimitEtb=santim_to_etb(credit_limit_santim),
+        creditLimitEtb=santim_to_etb(credit_limit_santim) if credit_limit_santim is not None else 0.0,
+    )
+
+
+@router.patch("/retailers/{retailer_id}/credit-limit", response_model=RetailerCreateOut)
+def update_retailer_credit_limit(
+    retailer_id: str,
+    body: RetailerCreditLimitIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only endpoint to set or remove a customer's custom credit limit."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    if user.role.lower() not in ("owner", "manager", "admin"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Only Owner or Manager can update customer credit limits.",
+        )
+
+    rid = _parse_uuid(retailer_id, "retailer_id")
+    retailer = session.execute(
+        select(Retailer).where(Retailer.id == rid, Retailer.tenant_id == tenant.id)
+    ).scalar_one_or_none()
+    if not retailer:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    limit_santim: int | None = None
+    if body.creditLimitEtb is not None:
+        if body.creditLimitEtb < 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Credit limit cannot be negative.")
+        limit_santim = etb_to_santim(body.creditLimitEtb) if body.creditLimitEtb > 0 else 0
+
+    retailer.credit_limit_santim = limit_santim
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="retailer.credit_limit_updated",
+        aggregate_type="retailer",
+        aggregate_id=retailer.id,
+        actor_id=user.id,
+        payload={"retailer_id": str(retailer.id), "credit_limit_santim": limit_santim},
+    )
+    session.commit()
+
+    return RetailerCreateOut(
+        ok=True,
+        id=str(retailer.id),
+        name=retailer.name,
+        phone=retailer.phone,
+        creditLimitEtb=santim_to_etb(limit_santim) if limit_santim is not None else 0.0,
+    )
+
+
+@router.get("/team/members", response_model=list[TeamMemberOut])
+def list_team_members(
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only: list staff accounts in the current shop."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "manager", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Owner or Manager can view team members.")
+
+    users = session.execute(
+        select(User).where(User.tenant_id == tenant.id).order_by(User.created_at.asc())
+    ).scalars().all()
+    return [
+        TeamMemberOut(
+            id=str(u.id),
+            displayName=u.display_name,
+            email=u.email,
+            phone=u.phone,
+            role=u.role,
+            isActive=u.is_active,
+        )
+        for u in users
+    ]
+
+
+@router.post("/team/members", response_model=TeamMemberOut, status_code=status.HTTP_201_CREATED)
+def create_team_member(
+    body: TeamMemberIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner-only: onboard a Cashier, Storekeeper, or Manager for the current shop."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Shop Owner can add staff accounts.")
+
+    role_clean = body.role.strip().lower()
+    if role_clean not in ("cashier", "storekeeper", "manager"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Role must be cashier, storekeeper, or manager.")
+
+    normalized = normalize_identifier(body.identifier)
+    name_clean = body.displayName.strip()
+    if not name_clean or not normalized:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Display name and email/phone are required.")
+
+    if session.bind and session.bind.dialect.name == "postgresql":
+        existing = session.execute(
+            text("SELECT id FROM lookup_user_by_identifier(:ident)"),
+            {"ident": normalized},
+        ).first()
+    else:
+        existing = session.execute(
+            select(User.id).where(
+                or_(func.lower(User.email) == normalized, User.phone == normalized)
+            )
+        ).first()
+    if existing:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="An account with this email or phone already exists.")
+
+    try:
+        pwd_hash = hash_password(body.password)
+    except AuthError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    is_email = "@" in normalized
+    member = User(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        role=role_clean,
+        display_name=name_clean,
+        email=normalized if is_email else None,
+        phone=None if is_email else normalized,
+        password_hash=pwd_hash,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(member)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="team.member_created",
+        aggregate_type="user",
+        aggregate_id=member.id,
+        actor_id=user.id,
+        payload={"member_id": str(member.id), "role": role_clean, "identifier": normalized},
+    )
+    session.commit()
+
+    return TeamMemberOut(
+        id=str(member.id),
+        displayName=member.display_name,
+        email=member.email,
+        phone=member.phone,
+        role=member.role,
+        isActive=member.is_active,
+    )
+
+
+@router.patch("/team/members/{user_id}", response_model=TeamMemberOut)
+def update_team_member(
+    user_id: str,
+    body: TeamMemberUpdateIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner-only: activate/deactivate staff or update role."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Shop Owner can update staff accounts.")
+
+    uid = _parse_uuid(user_id, "user_id")
+    member = session.execute(
+        select(User).where(User.id == uid, User.tenant_id == tenant.id)
+    ).scalar_one_or_none()
+    if not member:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Team member not found.")
+
+    if body.isActive is not None:
+        if member.id == user.id and not body.isActive:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cannot deactivate your own owner account.")
+        member.is_active = body.isActive
+    if body.role is not None:
+        role_clean = body.role.strip().lower()
+        if role_clean not in ("cashier", "storekeeper", "manager", "owner"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid role.")
+        member.role = role_clean
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="team.member_updated",
+        aggregate_type="user",
+        aggregate_id=member.id,
+        actor_id=user.id,
+        payload={"member_id": str(member.id), "is_active": member.is_active, "role": member.role},
+    )
+    session.commit()
+
+    return TeamMemberOut(
+        id=str(member.id),
+        displayName=member.display_name,
+        email=member.email,
+        phone=member.phone,
+        role=member.role,
+        isActive=member.is_active,
     )
 
 
@@ -737,7 +949,7 @@ def pos_checkout(
         )
     except POSValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-    except POSPermissionError as exc:
+    except (POSPermissionError, POSCreditLimitError) as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
     except InsufficientStockError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
@@ -1268,6 +1480,7 @@ def verify_digital_payment_endpoint(
         payerPhone=result.payer_phone,
         verifiedAt=result.verified_at.isoformat(),
         verificationSource=result.verification_source,
+        warning=result.warning,
     )
 
 

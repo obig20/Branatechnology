@@ -41,6 +41,10 @@ class POSPermissionError(PermissionError):
     """Raised when an operation exceeds user's role permissions (e.g. excessive discount)."""
 
 
+class POSCreditLimitError(PermissionError):
+    """Raised when a credit sale exceeds the customer's custom credit limit for a non-manager."""
+
+
 class DuplicatePOSReferenceError(ValueError):
     """Raised when a digital payment reference code was already confirmed for another sale."""
 
@@ -245,7 +249,7 @@ def execute_pos_checkout(
             f"Split tenders sum ({total_tender_santim} santim) must equal cart total ({cart_total_santim} santim)."
         )
 
-    # 5. Customer Resolution
+    # 5. Customer Resolution & Custom Credit Limit Enforcement
     if tender_summary.credit_santim > 0:
         if not retailer_id:
             raise POSValidationError("A customer account (retailer_id) is required when charging to a credit tab.")
@@ -254,6 +258,41 @@ def execute_pos_checkout(
         ).scalar_one_or_none()
         if not retailer:
             raise POSValidationError(f"Customer {retailer_id} not found.")
+
+        if retailer.credit_limit_santim is not None and user_role.lower() not in ("owner", "manager", "admin"):
+            open_states = (InvoiceState.OPEN.value, InvoiceState.PARTIALLY_PAID.value, InvoiceState.DISPUTED.value)
+            open_invs = session.execute(
+                select(Invoice).where(
+                    Invoice.tenant_id == tenant_id,
+                    Invoice.retailer_id == retailer.id,
+                    Invoice.state.in_(open_states),
+                )
+            ).scalars().all()
+            current_owed_santim = 0
+            if open_invs:
+                inv_ids = [i.id for i in open_invs]
+                paid_rows = session.execute(
+                    select(PaymentMatch.invoice_id, func.coalesce(func.sum(PaymentMatch.matched_santim), 0))
+                    .where(
+                        PaymentMatch.tenant_id == tenant_id,
+                        PaymentMatch.invoice_id.in_(inv_ids),
+                        PaymentMatch.state == MatchState.CONFIRMED.value,
+                    )
+                    .group_by(PaymentMatch.invoice_id)
+                ).all()
+                paid_map = {row[0]: int(row[1]) for row in paid_rows}
+                for inv in open_invs:
+                    current_owed_santim += max(0, inv.amount_santim - paid_map.get(inv.id, 0))
+
+            if current_owed_santim + tender_summary.credit_santim > retailer.credit_limit_santim:
+                avail_etb = santim_to_etb(max(0, retailer.credit_limit_santim - current_owed_santim))
+                limit_etb = santim_to_etb(retailer.credit_limit_santim)
+                req_etb = santim_to_etb(tender_summary.credit_santim)
+                raise POSCreditLimitError(
+                    f"Credit limit exceeded for {retailer.name}: Limit {limit_etb:,.2f} ETB, "
+                    f"Available {avail_etb:,.2f} ETB, Requested {req_etb:,.2f} ETB. "
+                    f"Ask an Owner/Manager to override or raise the limit."
+                )
     else:
         if retailer_id:
             retailer = session.execute(

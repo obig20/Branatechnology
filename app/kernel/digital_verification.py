@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.kernel.enums import EvidenceLevel, PaymentState
 from app.kernel.events import append_event
-from app.kernel.models import Event, PaymentLine
+from app.kernel.models import Event, PaymentLine, Tenant
 from app.kernel.money import santim_from_etb_string, santim_to_etb, validate_santim
 from app.kernel.tenant import set_tenant
 from app.settings import settings
@@ -64,9 +64,10 @@ class ParsedPaymentReceipt:
 @dataclass(frozen=True)
 class ExternalReceiptCheckResult:
     verified_online: bool
-    verification_source: str  # 'L2_EXTERNAL_VERIFIED' | 'L2_SMS_VERIFIED' | 'L2_PENDING_EXTERNAL'
+    verification_source: str  # 'VERIFIED_BANK_PORTAL' | 'VERIFIED_SMS_SLIP' | 'UNVERIFIED_PENDING'
     amount_santim: int = 0
     payer_name: str | None = None
+    receiver_mismatch: bool = False
 
 
 @dataclass
@@ -83,7 +84,8 @@ class DigitalVerificationResult:
     payer_name: str | None
     payer_phone: str | None
     verified_at: datetime
-    verification_source: str = "L2_SMS_VERIFIED"
+    verification_source: str = "VERIFIED_SMS_SLIP"
+    warning: str | None = None
 
 
 def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
@@ -235,16 +237,19 @@ def verify_external_receipt_reference(
     reference: str,
     receipt_url: str | None = None,
     *,
-    has_sms_amount: bool = False,
+    has_full_sms_slip: bool = False,
+    expected_accounts: tuple[str | None, str | None, str | None] = (None, None, None),
     timeout_seconds: float = 4.0,
 ) -> ExternalReceiptCheckResult:
     """
     Verifies a CBE or Telebirr transaction reference against official receipt portals
-    when online. Enforces strict host allowlist (SSRF guard) and falls back cleanly
-    on network/timeout errors without blocking cashier checkout.
+    when online. Enforces strict host allowlist (SSRF guard) and honest tiering:
+      - VERIFIED_BANK_PORTAL (L2): Official portal confirmed reference + amount + receiver.
+      - VERIFIED_SMS_SLIP (L2): Full structured SMS slip parsed with amount & ref.
+      - UNVERIFIED_PENDING (L4): Bare manual ref or unreachable bank portal.
     """
-    fallback_source = "L2_SMS_VERIFIED" if has_sms_amount else "L2_PENDING_EXTERNAL"
-    if settings.testing:
+    fallback_source = "VERIFIED_SMS_SLIP" if has_full_sms_slip else "UNVERIFIED_PENDING"
+    if settings.testing and not receipt_url:
         return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
     target_url: str | None = None
@@ -258,7 +263,7 @@ def verify_external_receipt_reference(
     elif provider == "cbe":
         target_url = f"https://apps.cbe.com.et:100/?id={reference}"
 
-    if not target_url:
+    if not target_url or settings.testing:
         return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
     try:
@@ -274,6 +279,21 @@ def verify_external_receipt_reference(
         if not body or reference.upper() not in body.upper():
             return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
+        # Receiver verification against tenant's configured Telebirr / CBE / Legal Name
+        configured_tokens = [tok.strip() for tok in expected_accounts if tok and tok.strip()]
+        if configured_tokens:
+            norm_body = re.sub(r"[\s-]+", "", body).lower()
+            matched_receiver = any(
+                re.sub(r"[\s-]+", "", tok).lower() in norm_body
+                for tok in configured_tokens
+            )
+            if not matched_receiver:
+                return ExternalReceiptCheckResult(
+                    verified_online=False,
+                    verification_source="UNVERIFIED_PENDING",
+                    receiver_mismatch=True,
+                )
+
         extracted_santim = 0
         amt_match = re.search(r"(?:ETB|Birr|ብር)\s*([\d,]+(?:\.\d{1,2})?)", body, re.IGNORECASE)
         if not amt_match:
@@ -286,7 +306,7 @@ def verify_external_receipt_reference(
 
         return ExternalReceiptCheckResult(
             verified_online=True,
-            verification_source="L2_EXTERNAL_VERIFIED",
+            verification_source="VERIFIED_BANK_PORTAL",
             amount_santim=extracted_santim,
         )
     except Exception:
@@ -314,19 +334,41 @@ def verify_and_record_digital_receipt(
     parsed = parse_payment_receipt_text(receipt_text_or_reference)
     ref = parsed.reference
 
+    tenant_rec = session.execute(select(Tenant).where(Tenant.id == tenant_id)).scalar_one_or_none()
+    expected_accounts = (
+        tenant_rec.telebirr_account if tenant_rec else None,
+        tenant_rec.cbe_account if tenant_rec else None,
+        tenant_rec.merchant_legal_name if tenant_rec else None,
+    )
+    has_full_sms_slip = parsed.amount_santim > 0 and not parsed.receipt_url and len(parsed.raw_text) > len(ref) + 8
+
     external_check = verify_external_receipt_reference(
         parsed.provider,
         ref,
         parsed.receipt_url,
-        has_sms_amount=parsed.amount_santim > 0,
+        has_full_sms_slip=has_full_sms_slip,
+        expected_accounts=expected_accounts,
     )
+    if external_check.receiver_mismatch:
+        raise InvalidReceiptError("Receipt receiver does not match this shop's configured Telebirr/CBE account.")
+
     resolved_amount_santim = (
         parsed.amount_santim
         if parsed.amount_santim > 0
         else (external_check.amount_santim if external_check.amount_santim > 0 else (expected_amount_santim or 0))
     )
+    target_evidence = (
+        EvidenceLevel.L4.value
+        if external_check.verification_source == "UNVERIFIED_PENDING"
+        else EvidenceLevel.L2.value
+    )
+    warning_msg = (
+        "Not confirmed by CBE/Telebirr yet — verify on owner's phone before releasing high-value goods."
+        if external_check.verification_source == "UNVERIFIED_PENDING"
+        else None
+    )
 
-    # 1. Deduplication Check across existing PaymentLines
+    # 1. Deduplication Check across existing PaymentLines (both L2 and L4 confirmed)
     existing = session.execute(
         select(PaymentLine).where(
             PaymentLine.tenant_id == tenant_id,
@@ -335,7 +377,7 @@ def verify_and_record_digital_receipt(
                 PaymentLine.source_ref.like(f"%{ref}%"),
             ),
             PaymentLine.state == PaymentState.CONFIRMED.value,
-            PaymentLine.evidence_level == EvidenceLevel.L2.value,
+            PaymentLine.evidence_level.in_([EvidenceLevel.L2.value, EvidenceLevel.L4.value]),
         )
     ).scalars().first()
 
@@ -375,8 +417,8 @@ def verify_and_record_digital_receipt(
         if not verified_line:
             raise PaymentLineNotFoundError(f"Payment line {payment_line_id} not found.")
 
-        # Promote to L2
-        verified_line.evidence_level = EvidenceLevel.L2.value
+        # Set target evidence (L2 if portal/SMS verified, L4 if unverified pending)
+        verified_line.evidence_level = target_evidence
         verified_line.raw_reference = ref
         verified_line.source_ref = f"{parsed.provider.upper()}-{ref}"
         if parsed.payer_name and not verified_line.counterparty_name:
@@ -399,7 +441,7 @@ def verify_and_record_digital_receipt(
 
             if candidate:
                 verified_line = candidate
-                verified_line.evidence_level = EvidenceLevel.L2.value
+                verified_line.evidence_level = target_evidence
                 verified_line.raw_reference = ref
                 verified_line.source_ref = f"{parsed.provider.upper()}-{ref}"
                 if parsed.payer_name and not verified_line.counterparty_name:
@@ -418,7 +460,7 @@ def verify_and_record_digital_receipt(
                 amount_santim=final_santim,
                 value_date=parsed.value_date or now_utc.date(),
                 state=PaymentState.CONFIRMED.value,
-                evidence_level=EvidenceLevel.L2.value,
+                evidence_level=target_evidence,
                 source_ref=f"{parsed.provider.upper()}-{ref}",
                 raw_reference=ref,
                 counterparty_name=parsed.payer_name,
@@ -464,4 +506,5 @@ def verify_and_record_digital_receipt(
         payer_phone=parsed.payer_phone,
         verified_at=now_utc,
         verification_source=external_check.verification_source,
+        warning=warning_msg,
     )

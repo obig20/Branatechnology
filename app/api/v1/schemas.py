@@ -25,6 +25,7 @@ class ShopOut(BaseModel):
     owed: float
     overdueDays: int
     lastSale: str
+    creditLimitEtb: float | None = None
 
 
 class DashboardOut(BaseModel):
@@ -411,7 +412,43 @@ class DigitalVerifyOut(BaseModel):
     payerName: str | None = None
     payerPhone: str | None = None
     verifiedAt: str
-    verificationSource: str = "L2_SMS_VERIFIED"
+    verificationSource: str = "VERIFIED_SMS_SLIP"
+    warning: str | None = None
+
+
+class RetailerCreditLimitIn(BaseModel):
+    creditLimitEtb: float | None = None
+
+
+class ShopRegisterIn(BaseModel):
+    shopName: str
+    ownerName: str
+    identifier: str
+    password: str
+    telebirrAccount: str | None = None
+    cbeAccount: str | None = None
+    merchantLegalName: str | None = None
+
+
+class TeamMemberIn(BaseModel):
+    displayName: str
+    identifier: str
+    password: str
+    role: str = "cashier"
+
+
+class TeamMemberUpdateIn(BaseModel):
+    isActive: bool | None = None
+    role: str | None = None
+
+
+class TeamMemberOut(BaseModel):
+    id: str
+    displayName: str
+    email: str | None = None
+    phone: str | None = None
+    role: str
+    isActive: bool
 
 
 class RetailerCreateIn(BaseModel):

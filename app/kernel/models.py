@@ -67,6 +67,9 @@ class Tenant(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    telebirr_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cbe_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    merchant_legal_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_demo: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -220,6 +223,7 @@ class Retailer(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     phone: Mapped[str | None] = mapped_column(Text, nullable=True)
     bank_account: Mapped[str | None] = mapped_column(Text, nullable=True)
+    credit_limit_santim: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False
     )

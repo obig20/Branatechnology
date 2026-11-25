@@ -41,7 +41,7 @@ def test_qr_url_extraction_cbe_and_telebirr():
 
 
 def test_verify_qr_url_and_block_duplicate_replay(owner_client_a: TestClient):
-    # 1. Verify CBE QR URL with expected amount
+    # 1. Verify CBE QR URL in offline/testing mode -> honest UNVERIFIED_PENDING (L4)
     r1 = owner_client_a.post(
         "/api/v1/payments/verify-digital",
         json={
@@ -54,7 +54,8 @@ def test_verify_qr_url_and_block_duplicate_replay(owner_client_a: TestClient):
     assert d1["provider"] == "cbe"
     assert d1["reference"] == "FT26329ABCDE12"
     assert d1["amountEtb"] == 500.0
-    assert d1["evidenceLevel"] == "L2"
+    assert d1["evidenceLevel"] == "L4"
+    assert d1["verificationSource"] == "UNVERIFIED_PENDING"
 
     # 2. Replay the exact same transaction ID via SMS text -> 409 Conflict
     r2 = owner_client_a.post(
