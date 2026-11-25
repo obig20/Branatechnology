@@ -126,6 +126,7 @@ class ProductCreateIn(BaseModel):
     min_stock_level: int = Field(0, ge=0)
     max_stock_level: int = Field(0, ge=0)
     is_batch_tracked: bool = False
+    initial_stock: int = Field(0, ge=0)
 
 
 class StockReceiveIn(BaseModel):
@@ -436,12 +437,36 @@ def add_product(
             max_stock_level=data.max_stock_level,
             is_batch_tracked=data.is_batch_tracked,
         )
+        total_on_hand = 0
+        if data.initial_stock > 0:
+            wh = get_primary_warehouse(session, principal.tenant.id)
+            if not wh:
+                wh = create_warehouse(
+                    session,
+                    tenant_id=principal.tenant.id,
+                    code="WH-MAIN",
+                    name="Main Shop",
+                    is_primary=True,
+                )
+            receive_stock(
+                session,
+                tenant_id=principal.tenant.id,
+                product_id=prod.id,
+                warehouse_id=wh.id,
+                quantity=data.initial_stock,
+                unit_cost_santim=data.cost_price_santim,
+                actor_id=principal.user.id,
+                reason="Initial product stock",
+            )
+            total_on_hand = data.initial_stock
         res = {
             "id": str(prod.id),
             "sku": prod.sku,
+            "barcode": prod.barcode,
             "name": prod.name,
             "selling_price_santim": prod.selling_price_santim,
             "cost_price_santim": prod.cost_price_santim,
+            "total_on_hand": total_on_hand,
         }
         session.commit()
         return res

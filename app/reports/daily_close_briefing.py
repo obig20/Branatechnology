@@ -23,7 +23,7 @@ from app.inventory.analytics import compute_inventory_margin_health
 from app.inventory.costing import calculate_gross_margin_percentage
 from app.kernel.daily_close import get_daily_close_preview
 from app.kernel.enums import InvoiceState, MatchState
-from app.kernel.models import Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, StockLevel
+from app.kernel.models import Event, Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, StockLevel
 from app.kernel.money import santim_to_etb
 from app.kernel.tenant import set_tenant
 
@@ -60,6 +60,9 @@ class Part1WhatHappened:
     gross_margin_pct: float = 0.0
     total_cogs_santim: int = 0
     gross_profit_santim: int = 0
+    cash_expenses_etb: float = 0.0
+    net_cash_flow_etb: float = 0.0
+    voided_sales_count: int = 0
 
 
 @dataclass
@@ -69,6 +72,7 @@ class Part2WhyItHappened:
     credit_expansion_narrative: str
     tender_mix_narrative: str
     gross_margin_narrative: str = ""
+    expense_insight_narrative: str = ""
 
 
 @dataclass
@@ -193,10 +197,23 @@ def compute_daily_close_briefing(
     margin_alerts = margin_health["margin_compression_alerts"]
     batch_alerts = margin_health["near_expiry_alerts"] + margin_health["overstock_alerts"]
 
+    # 3c. Count voided POS sales on target_date (read-only)
+    void_evs = session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "pos.sale_voided",
+        )
+    ).scalars().all()
+    today_voids = [ev for ev in void_evs if ev.payload.get("void_date") == target_date.isoformat()]
+    voided_sales_count = len(today_voids)
+
+    cash_expenses_etb = santim_to_etb(preview.total_expenses_santim)
+    net_cash_flow_etb = santim_to_etb(preview.expected_cash_santim)
+
     what_happened = Part1WhatHappened(
         shift_date=target_date,
         gross_sales_etb=santim_to_etb(preview.gross_sales_santim),
-        net_cash_collected_etb=santim_to_etb(preview.expected_cash_santim),
+        net_cash_collected_etb=santim_to_etb(preview.cash_inflows_santim),
         digital_transfers_total_etb=santim_to_etb(digital_total_santim),
         credit_delta_etb=santim_to_etb(preview.net_receivables_delta_santim),
         cash_variance_etb=cash_variance_etb,
@@ -207,6 +224,9 @@ def compute_daily_close_briefing(
         gross_margin_pct=gross_margin_pct,
         total_cogs_santim=total_cogs_santim,
         gross_profit_santim=gross_profit_santim,
+        cash_expenses_etb=cash_expenses_etb,
+        net_cash_flow_etb=net_cash_flow_etb,
+        voided_sales_count=voided_sales_count,
     )
 
     # 4. Part 2: Why It Happened
@@ -305,12 +325,39 @@ def compute_daily_close_briefing(
                 f" Notice: {len(margin_alerts)} SKU(s) currently have compressed retail margins (<10%)."
             )
 
+    # 4e. Expense & Void Oversight Narrative
+    expense_notes: list[str] = []
+    breakdown = preview.expense_breakdown_santim or {}
+    high_expense_flag = (
+        preview.total_expenses_santim > 0
+        and preview.cash_inflows_santim > 0
+        and (preview.total_expenses_santim * 100) > (preview.cash_inflows_santim * 15)
+    )
+    if preview.total_expenses_santim > 0:
+        top_cat = max(breakdown.items(), key=lambda kv: kv[1])[0] if breakdown else "other"
+        top_amt_etb = santim_to_etb(breakdown.get(top_cat, preview.total_expenses_santim))
+        if high_expense_flag:
+            expense_notes.append(
+                f"Cash expenses ({cash_expenses_etb:.2f} ETB) exceeded 15% of daily cash inflows, "
+                f"led by '{top_cat}' ({top_amt_etb:.2f} ETB)."
+            )
+        else:
+            expense_notes.append(
+                f"Total petty cash expenses: {cash_expenses_etb:.2f} ETB (top category: {top_cat} {top_amt_etb:.2f} ETB)."
+            )
+    if voided_sales_count > 0:
+        expense_notes.append(
+            f"{voided_sales_count} POS sale(s) were voided today — review void reasons for owner oversight."
+        )
+    expense_insight_narrative = " ".join(expense_notes)
+
     why_it_happened = Part2WhyItHappened(
         top_revenue_skus=top_skus,
         cash_variance_narrative=cash_narrative,
         credit_expansion_narrative=credit_narrative,
         tender_mix_narrative=tender_narrative,
         gross_margin_narrative=margin_narrative,
+        expense_insight_narrative=expense_insight_narrative,
     )
 
     # 5. Part 3: What To Do Tomorrow (Prioritized Actions)
@@ -495,6 +542,34 @@ def compute_daily_close_briefing(
                 title="Prepare Tomorrow Morning Cash Float",
                 description="Ensure standard small-change denomination float is counted and ready for morning trading.",
                 urgency="INFO",
+            )
+        )
+
+    # Priority 4: Expense Control or Void Audit (when triggered)
+    if high_expense_flag:
+        actions.append(
+            ActionItem(
+                priority=len(actions) + 1,
+                category="LIQUIDITY_AUDIT",
+                title="Review Petty Cash Expense Outflows",
+                description=(
+                    f"Cash expenses reached {cash_expenses_etb:.2f} ETB (>15% of cash inflows). "
+                    "Verify paper vouchers and cap discretionary drawer outflows tomorrow."
+                ),
+                urgency="HIGH",
+            )
+        )
+    if voided_sales_count > 0:
+        actions.append(
+            ActionItem(
+                priority=len(actions) + 1,
+                category="LIQUIDITY_AUDIT",
+                title="Audit Voided POS Transactions",
+                description=(
+                    f"{voided_sales_count} POS sale(s) voided today. Confirm returned physical stock "
+                    "matches shelf counts before tomorrow's opening shift."
+                ),
+                urgency="MEDIUM",
             )
         )
 

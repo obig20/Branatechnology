@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -47,6 +47,9 @@ from app.api.v1.schemas import (
     DigitalVerifyIn,
     DigitalVerifyOut,
     DisputeIn,
+    ExpenseIn,
+    ExpenseListOut,
+    ExpenseOut,
     InvoiceAllocationOut,
     MarginCompressionAlertOut,
     MarginHealthOut,
@@ -57,6 +60,11 @@ from app.api.v1.schemas import (
     POSCheckoutIn,
     POSCheckoutOut,
     POSProductLookupOut,
+    POSVoidIn,
+    POSVoidOut,
+    SMSSalePreviewIn,
+    SMSSalePreviewOut,
+    SMSSaleSuggestionOut,
     POSReceiptLineItemOut,
     POSReceiptOut,
     POSReceiptTenderOut,
@@ -75,7 +83,13 @@ from app.api.v1.schemas import (
     RepaymentOut,
     RepaymentReceiptAllocationOut,
     RepaymentReceiptOut,
+    RetailerCreateIn,
+    RetailerCreateOut,
+    RetailerCreditLimitIn,
     ReviewItemOut,
+    TeamMemberIn,
+    TeamMemberOut,
+    TeamMemberUpdateIn,
     SaleIn,
     ShopOut,
     SupplierCreateRequestIn,
@@ -85,7 +99,9 @@ from app.api.v1.schemas import (
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
-from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier
+from app.kernel.events import append_event
+from app.kernel.auth import AuthError, hash_password, normalize_identifier
+from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier, User
 from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
 from app.kernel.retailer_confirmation import (
@@ -104,12 +120,22 @@ from app.kernel.credits import (
     RetailerNotFoundError,
     record_credit_repayment,
 )
+from app.kernel.expenses import (
+    ExpensePermissionError,
+    ExpenseValidationError,
+    list_cash_expenses,
+    record_cash_expense,
+)
 from app.kernel.pos import (
+    DuplicatePOSReferenceError,
+    POSCreditLimitError,
     POSItemInput,
     POSPermissionError,
     POSTenderInput,
     POSValidationError,
     execute_pos_checkout,
+    preview_sms_sale,
+    void_pos_sale,
 )
 from app.inventory.analytics import compute_inventory_margin_health
 from app.inventory.exceptions import (
@@ -193,6 +219,279 @@ def shops_overdue(
 ):
     set_tenant(session, principal.tenant.id)
     return build_shop_list(session, principal.tenant.id, datetime.now(timezone.utc))
+
+
+@router.post("/retailers", response_model=RetailerCreateOut, status_code=status.HTTP_201_CREATED)
+def create_retailer_endpoint(
+    body: RetailerCreateIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Register a new customer/retailer shop with optional Ethiopian phone & credit limit."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    clean_name = body.name.strip()
+    if not clean_name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Customer name is required.")
+
+    clean_phone: str | None = None
+    if body.phone and body.phone.strip():
+        digits = "".join(ch for ch in body.phone.strip() if ch.isdigit() or ch == "+")
+        if digits.startswith("09") or digits.startswith("07"):
+            clean_phone = "+251" + digits[1:]
+        elif digits.startswith("251") and not digits.startswith("+"):
+            clean_phone = "+" + digits
+        else:
+            clean_phone = digits
+
+    credit_limit_santim: int | None = None
+    if body.creditLimitEtb is not None and body.creditLimitEtb >= 0:
+        try:
+            credit_limit_santim = etb_to_santim(body.creditLimitEtb) if body.creditLimitEtb > 0 else 0
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    now_utc = datetime.now(timezone.utc)
+    retailer = Retailer(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        name=clean_name,
+        phone=clean_phone,
+        credit_limit_santim=credit_limit_santim,
+        created_at=now_utc,
+    )
+    session.add(retailer)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="retailer.created",
+        aggregate_type="retailer",
+        aggregate_id=retailer.id,
+        actor_id=user.id,
+        payload={
+            "retailer_id": str(retailer.id),
+            "name": clean_name,
+            "phone": clean_phone,
+            "credit_limit_santim": credit_limit_santim,
+        },
+    )
+    session.commit()
+
+    return RetailerCreateOut(
+        ok=True,
+        id=str(retailer.id),
+        name=retailer.name,
+        phone=retailer.phone,
+        creditLimitEtb=santim_to_etb(credit_limit_santim) if credit_limit_santim is not None else 0.0,
+    )
+
+
+@router.patch("/retailers/{retailer_id}/credit-limit", response_model=RetailerCreateOut)
+def update_retailer_credit_limit(
+    retailer_id: str,
+    body: RetailerCreditLimitIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only endpoint to set or remove a customer's custom credit limit."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    if user.role.lower() not in ("owner", "manager", "admin"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Only Owner or Manager can update customer credit limits.",
+        )
+
+    rid = _parse_uuid(retailer_id, "retailer_id")
+    retailer = session.execute(
+        select(Retailer).where(Retailer.id == rid, Retailer.tenant_id == tenant.id)
+    ).scalar_one_or_none()
+    if not retailer:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    limit_santim: int | None = None
+    if body.creditLimitEtb is not None:
+        if body.creditLimitEtb < 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Credit limit cannot be negative.")
+        limit_santim = etb_to_santim(body.creditLimitEtb) if body.creditLimitEtb > 0 else 0
+
+    retailer.credit_limit_santim = limit_santim
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="retailer.credit_limit_updated",
+        aggregate_type="retailer",
+        aggregate_id=retailer.id,
+        actor_id=user.id,
+        payload={"retailer_id": str(retailer.id), "credit_limit_santim": limit_santim},
+    )
+    session.commit()
+
+    return RetailerCreateOut(
+        ok=True,
+        id=str(retailer.id),
+        name=retailer.name,
+        phone=retailer.phone,
+        creditLimitEtb=santim_to_etb(limit_santim) if limit_santim is not None else 0.0,
+    )
+
+
+@router.get("/team/members", response_model=list[TeamMemberOut])
+def list_team_members(
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only: list staff accounts in the current shop."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "manager", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Owner or Manager can view team members.")
+
+    users = session.execute(
+        select(User).where(User.tenant_id == tenant.id).order_by(User.created_at.asc())
+    ).scalars().all()
+    return [
+        TeamMemberOut(
+            id=str(u.id),
+            displayName=u.display_name,
+            email=u.email,
+            phone=u.phone,
+            role=u.role,
+            isActive=u.is_active,
+        )
+        for u in users
+    ]
+
+
+@router.post("/team/members", response_model=TeamMemberOut, status_code=status.HTTP_201_CREATED)
+def create_team_member(
+    body: TeamMemberIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner-only: onboard a Cashier, Storekeeper, or Manager for the current shop."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Shop Owner can add staff accounts.")
+
+    role_clean = body.role.strip().lower()
+    if role_clean not in ("cashier", "storekeeper", "manager"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Role must be cashier, storekeeper, or manager.")
+
+    normalized = normalize_identifier(body.identifier)
+    name_clean = body.displayName.strip()
+    if not name_clean or not normalized:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Display name and email/phone are required.")
+
+    if session.bind and session.bind.dialect.name == "postgresql":
+        existing = session.execute(
+            text("SELECT id FROM lookup_user_by_identifier(:ident)"),
+            {"ident": normalized},
+        ).first()
+    else:
+        existing = session.execute(
+            select(User.id).where(
+                or_(func.lower(User.email) == normalized, User.phone == normalized)
+            )
+        ).first()
+    if existing:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="An account with this email or phone already exists.")
+
+    try:
+        pwd_hash = hash_password(body.password)
+    except AuthError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    is_email = "@" in normalized
+    member = User(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        role=role_clean,
+        display_name=name_clean,
+        email=normalized if is_email else None,
+        phone=None if is_email else normalized,
+        password_hash=pwd_hash,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(member)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="team.member_created",
+        aggregate_type="user",
+        aggregate_id=member.id,
+        actor_id=user.id,
+        payload={"member_id": str(member.id), "role": role_clean, "identifier": normalized},
+    )
+    session.commit()
+
+    return TeamMemberOut(
+        id=str(member.id),
+        displayName=member.display_name,
+        email=member.email,
+        phone=member.phone,
+        role=member.role,
+        isActive=member.is_active,
+    )
+
+
+@router.patch("/team/members/{user_id}", response_model=TeamMemberOut)
+def update_team_member(
+    user_id: str,
+    body: TeamMemberUpdateIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner-only: activate/deactivate staff or update role."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+    if user.role.lower() not in ("owner", "admin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only Shop Owner can update staff accounts.")
+
+    uid = _parse_uuid(user_id, "user_id")
+    member = session.execute(
+        select(User).where(User.id == uid, User.tenant_id == tenant.id)
+    ).scalar_one_or_none()
+    if not member:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Team member not found.")
+
+    if body.isActive is not None:
+        if member.id == user.id and not body.isActive:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cannot deactivate your own owner account.")
+        member.is_active = body.isActive
+    if body.role is not None:
+        role_clean = body.role.strip().lower()
+        if role_clean not in ("cashier", "storekeeper", "manager", "owner"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid role.")
+        member.role = role_clean
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="team.member_updated",
+        aggregate_type="user",
+        aggregate_id=member.id,
+        actor_id=user.id,
+        payload={"member_id": str(member.id), "is_active": member.is_active, "role": member.role},
+    )
+    session.commit()
+
+    return TeamMemberOut(
+        id=str(member.id),
+        displayName=member.display_name,
+        email=member.email,
+        phone=member.phone,
+        role=member.role,
+        isActive=member.is_active,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +902,143 @@ def get_credit_insights(
 # ---------------------------------------------------------------------------
 # H. Point of Sale (POS) Checkout, Barcode Lookup & Shift BI
 # ---------------------------------------------------------------------------
+@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+def record_expense_endpoint(
+    body: ExpenseIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Record a daily petty cash expense outflow in integer santim."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    try:
+        amount_santim = etb_to_santim(body.amount)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    target_date = None
+    if body.expenseDate:
+        try:
+            target_date = datetime.strptime(body.expenseDate.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid expenseDate. Expected YYYY-MM-DD.")
+
+    try:
+        res = record_cash_expense(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user.role,
+            idempotency_key=body.idempotencyKey,
+            amount_santim=amount_santim,
+            category=body.category,
+            note=body.note,
+            reference=body.reference,
+            expense_date=target_date,
+        )
+        session.commit()
+    except ExpensePermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ExpenseValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return ExpenseOut(
+        ok=True,
+        expenseId=str(res.expense_id),
+        shiftDate=res.shift_date.isoformat(),
+        amountEtb=res.amount_etb,
+        amountSantim=res.amount_santim,
+        category=res.category,
+        note=res.note,
+        reference=res.reference,
+        recordedAt=res.recorded_at.isoformat(),
+        isIdempotentReplay=res.is_idempotent_replay,
+    )
+
+
+@router.get("/expenses", response_model=ExpenseListOut)
+def list_expenses_endpoint(
+    date_str: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """List cash expenses for a given date (defaults to today UTC)."""
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = datetime.now(timezone.utc).date()
+    if date_str:
+        try:
+            target_date = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date_str. Expected YYYY-MM-DD.")
+
+    items, total_santim, breakdown = list_cash_expenses(session, tenant_id=tenant.id, shift_date=target_date)
+    return ExpenseListOut(
+        shiftDate=target_date.isoformat(),
+        totalExpensesEtb=santim_to_etb(total_santim),
+        totalExpensesSantim=total_santim,
+        breakdownEtb={k: santim_to_etb(v) for k, v in breakdown.items()},
+        expenses=[
+            ExpenseOut(
+                ok=True,
+                expenseId=str(it.expense_id),
+                shiftDate=it.shift_date.isoformat(),
+                amountEtb=it.amount_etb,
+                amountSantim=it.amount_santim,
+                category=it.category,
+                note=it.note,
+                reference=it.reference,
+                recordedAt=it.recorded_at.isoformat(),
+                isIdempotentReplay=False,
+            )
+            for it in items
+        ],
+    )
+
+
+@router.post("/pos/sales/{invoice_id}/void", response_model=POSVoidOut)
+def void_pos_sale_endpoint(
+    invoice_id: str,
+    body: POSVoidIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only controlled POS sale void with atomic stock restoration."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    inv_uuid = _parse_uuid(invoice_id, "invoice_id")
+    try:
+        res = void_pos_sale(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user.role,
+            invoice_id=inv_uuid,
+            reason=body.reason,
+            idempotency_key=body.idempotencyKey,
+        )
+        session.commit()
+    except POSPermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except POSValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return POSVoidOut(
+        ok=True,
+        invoiceId=str(res.invoice_id),
+        invoiceNumber=res.invoice_number,
+        totalEtb=santim_to_etb(res.total_santim),
+        cashRefundEtb=santim_to_etb(res.cash_refund_santim),
+        restoredUnits=res.restored_units,
+        reason=res.reason,
+        voidedAt=res.voided_at.isoformat(),
+        isIdempotentReplay=res.is_idempotent_replay,
+    )
+
+
 @router.post("/pos/checkout", response_model=POSCheckoutOut)
 def pos_checkout(
     body: POSCheckoutIn,
@@ -662,9 +1098,12 @@ def pos_checkout(
         )
     except POSValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-    except POSPermissionError as exc:
+    except (POSPermissionError, POSCreditLimitError) as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
     except InsufficientStockError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except DuplicatePOSReferenceError as exc:
+        session.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     except ProductNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -689,6 +1128,47 @@ def pos_checkout(
         creditRemainingEtb=santim_to_etb(result.credit_remaining_santim),
         itemsCount=result.items_count,
         isIdempotentReplay=result.is_idempotent_replay,
+    )
+
+
+@router.post("/pos/sms-sale-preview", response_model=SMSSalePreviewOut)
+def pos_sms_sale_preview(
+    body: SMSSalePreviewIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Read-only helper that parses a Telebirr/CBE SMS, checks for duplicate reference reuse,
+    and returns exact-match single-SKU quantity suggestions.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+    try:
+        res = preview_sms_sale(session, tenant_id=tenant.id, sms_text=body.smsText)
+    except (InvalidReceiptError, POSValidationError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return SMSSalePreviewOut(
+        amountSantim=res.amount_santim,
+        amountEtb=santim_to_etb(res.amount_santim),
+        method=res.method,
+        referenceCode=res.reference_code,
+        payerName=res.payer_name,
+        timestamp=res.timestamp,
+        alreadyRecorded=res.already_recorded,
+        alreadyRecordedAt=res.already_recorded_at,
+        suggestions=[
+            SMSSaleSuggestionOut(
+                productId=str(s.product_id),
+                sku=s.sku,
+                name=s.name,
+                quantity=s.quantity,
+                unitPriceEtb=santim_to_etb(s.unit_price_santim),
+                totalEtb=santim_to_etb(s.total_santim),
+                onHand=s.on_hand,
+            )
+            for s in res.suggestions
+        ],
     )
 
 
@@ -915,6 +1395,13 @@ def get_daily_close_preview_endpoint(
         isAlreadyClosed=preview.is_already_closed,
         closedAt=format_timestamp(preview.closed_at, now_utc) if preview.closed_at else None,
         existingVarianceEtb=santim_to_etb(preview.existing_variance_santim) if preview.existing_variance_santim is not None else None,
+        cashInflowsEtb=santim_to_etb(preview.cash_inflows_santim),
+        totalExpensesEtb=santim_to_etb(preview.total_expenses_santim),
+        voidedCashRefundsEtb=santim_to_etb(preview.voided_cash_refunds_santim),
+        expenseBreakdown={
+            k: santim_to_etb(v)
+            for k, v in (preview.expense_breakdown_santim or {}).items()
+        },
     )
 
 
@@ -982,6 +1469,8 @@ def submit_daily_close_endpoint(
         netReceivablesDeltaEtb=santim_to_etb(result.net_receivables_delta_santim),
         varianceReasonNote=result.variance_reason_note,
         closedAt=format_timestamp(result.closed_at, now_utc),
+        totalExpensesEtb=santim_to_etb(result.total_expenses_santim),
+        voidedCashRefundsEtb=santim_to_etb(result.voided_cash_refunds_santim),
     )
 
 
@@ -1061,6 +1550,9 @@ def get_daily_close_briefing_endpoint(
             grossMarginPct=briefing.what_happened.gross_margin_pct,
             totalCogsSantim=briefing.what_happened.total_cogs_santim,
             grossProfitSantim=briefing.what_happened.gross_profit_santim,
+            cashExpensesEtb=briefing.what_happened.cash_expenses_etb,
+            netCashFlowEtb=briefing.what_happened.net_cash_flow_etb,
+            voidedSalesCount=briefing.what_happened.voided_sales_count,
         ),
         whyItHappened=DailyBriefingWhyItHappenedOut(
             topRevenueSkus=[
@@ -1076,6 +1568,7 @@ def get_daily_close_briefing_endpoint(
             creditExpansionNarrative=briefing.why_it_happened.credit_expansion_narrative,
             tenderMixNarrative=briefing.why_it_happened.tender_mix_narrative,
             grossMarginNarrative=briefing.why_it_happened.gross_margin_narrative,
+            expenseInsightNarrative=briefing.why_it_happened.expense_insight_narrative,
         ),
         whatToDoTomorrow=DailyBriefingWhatToDoTomorrowOut(
             prioritizedActions=[
@@ -1148,6 +1641,8 @@ def verify_digital_payment_endpoint(
         payerName=result.payer_name,
         payerPhone=result.payer_phone,
         verifiedAt=result.verified_at.isoformat(),
+        verificationSource=result.verification_source,
+        warning=result.warning,
     )
 
 

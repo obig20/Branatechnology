@@ -39,6 +39,8 @@ services:
       - DATABASE_URL=postgresql+psycopg://app:testpass@db:5432/dailyclose
       - SECRET_KEY=${SECRET_KEY:-test-secret-key-not-for-production-use}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - INVENTORY_ENABLED=${INVENTORY_ENABLED:-true}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-["http://localhost:3000","http://localhost:5173","http://localhost:8080","http://127.0.0.1:8080"]}
     volumes:
       - .:/app
 

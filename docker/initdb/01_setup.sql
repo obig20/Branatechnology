@@ -10,9 +10,9 @@ BEGIN
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'backup_role') THEN
-        CREATE ROLE backup_role WITH LOGIN BYPASSRLS;
+        CREATE ROLE backup_role WITH LOGIN PASSWORD 'testpass' BYPASSRLS;
     ELSE
-        ALTER ROLE backup_role WITH BYPASSRLS;
+        ALTER ROLE backup_role WITH LOGIN PASSWORD 'testpass' BYPASSRLS;
     END IF;
 END
 $$;

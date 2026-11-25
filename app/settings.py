@@ -58,7 +58,12 @@ class Settings(BaseSettings):
     # CORS: browser origins allowed to call the /api/v1 JSON API (the PWA).
     # Explicit origins only — "*" is rejected because the API accepts credentials.
     # Override with CORS_ALLOWED_ORIGINS='["https://app.example.com"]'.
-    cors_allowed_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
+    cors_allowed_origins: list[str] = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    ]
 
     @field_validator("cors_allowed_origins")
     @classmethod
@@ -103,6 +108,8 @@ class Settings(BaseSettings):
                 "insecure-default-secret-key-32-chars!",
                 "default-secret-key-change-in-production-32-chars!",
                 "test-secret-key-32-chars-long-minimum!",
+                "development-only-secret-key-32-chars-minimum!",
+                "test-secret-key-not-for-production-use",
                 "changeme",
                 "default",
             }
@@ -110,10 +117,15 @@ class Settings(BaseSettings):
             if (
                 sec_lower in insecure_defaults
                 or sec_lower.startswith("default")
+                or sec_lower.startswith("development-only")
+                or sec_lower.startswith("test-secret")
                 or sec_lower.endswith("default")
                 or "insecure-default" in sec_lower
+                or "replace_with" in sec_lower
             ):
                 raise ValueError("Default SECRET_KEY not allowed in production.")
+            if "replace_with" in self.database_url.lower():
+                raise ValueError("Placeholder password in DATABASE_URL not allowed in production.")
         return self
 
 

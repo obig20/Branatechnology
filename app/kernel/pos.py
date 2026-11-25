@@ -20,15 +20,16 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
-from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product
+from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product, get_total_stock_on_hand, receive_stock
+from app.kernel.digital_verification import parse_payment_receipt_text
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, MatchTier, PaymentState
 from app.kernel.events import append_event
 from app.kernel.models import Event, Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, Warehouse
-from app.kernel.money import validate_santim
+from app.kernel.money import santim_to_etb, validate_santim
 from app.kernel.tenant import set_tenant
 
 
@@ -38,6 +39,14 @@ class POSValidationError(ValueError):
 
 class POSPermissionError(PermissionError):
     """Raised when an operation exceeds user's role permissions (e.g. excessive discount)."""
+
+
+class POSCreditLimitError(PermissionError):
+    """Raised when a credit sale exceeds the customer's custom credit limit for a non-manager."""
+
+
+class DuplicatePOSReferenceError(ValueError):
+    """Raised when a digital payment reference code was already confirmed for another sale."""
 
 
 @dataclass
@@ -240,7 +249,7 @@ def execute_pos_checkout(
             f"Split tenders sum ({total_tender_santim} santim) must equal cart total ({cart_total_santim} santim)."
         )
 
-    # 5. Customer Resolution
+    # 5. Customer Resolution & Custom Credit Limit Enforcement
     if tender_summary.credit_santim > 0:
         if not retailer_id:
             raise POSValidationError("A customer account (retailer_id) is required when charging to a credit tab.")
@@ -249,6 +258,41 @@ def execute_pos_checkout(
         ).scalar_one_or_none()
         if not retailer:
             raise POSValidationError(f"Customer {retailer_id} not found.")
+
+        if retailer.credit_limit_santim is not None and user_role.lower() not in ("owner", "manager", "admin"):
+            open_states = (InvoiceState.OPEN.value, InvoiceState.PARTIALLY_PAID.value, InvoiceState.DISPUTED.value)
+            open_invs = session.execute(
+                select(Invoice).where(
+                    Invoice.tenant_id == tenant_id,
+                    Invoice.retailer_id == retailer.id,
+                    Invoice.state.in_(open_states),
+                )
+            ).scalars().all()
+            current_owed_santim = 0
+            if open_invs:
+                inv_ids = [i.id for i in open_invs]
+                paid_rows = session.execute(
+                    select(PaymentMatch.invoice_id, func.coalesce(func.sum(PaymentMatch.matched_santim), 0))
+                    .where(
+                        PaymentMatch.tenant_id == tenant_id,
+                        PaymentMatch.invoice_id.in_(inv_ids),
+                        PaymentMatch.state == MatchState.CONFIRMED.value,
+                    )
+                    .group_by(PaymentMatch.invoice_id)
+                ).all()
+                paid_map = {row[0]: int(row[1]) for row in paid_rows}
+                for inv in open_invs:
+                    current_owed_santim += max(0, inv.amount_santim - paid_map.get(inv.id, 0))
+
+            if current_owed_santim + tender_summary.credit_santim > retailer.credit_limit_santim:
+                avail_etb = santim_to_etb(max(0, retailer.credit_limit_santim - current_owed_santim))
+                limit_etb = santim_to_etb(retailer.credit_limit_santim)
+                req_etb = santim_to_etb(tender_summary.credit_santim)
+                raise POSCreditLimitError(
+                    f"Credit limit exceeded for {retailer.name}: Limit {limit_etb:,.2f} ETB, "
+                    f"Available {avail_etb:,.2f} ETB, Requested {req_etb:,.2f} ETB. "
+                    f"Ask an Owner/Manager to override or raise the limit."
+                )
     else:
         if retailer_id:
             retailer = session.execute(
@@ -320,12 +364,46 @@ def execute_pos_checkout(
         if m == "credit" or t.amount_santim <= 0:
             continue
 
+        is_digital = m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr")
+        clean_ref = t.reference.strip().upper() if (t.reference and t.reference.strip()) else None
+
+        if is_digital and clean_ref:
+            existing_ref = session.execute(
+                select(PaymentLine).where(
+                    PaymentLine.tenant_id == tenant_id,
+                    or_(
+                        PaymentLine.raw_reference == clean_ref,
+                        PaymentLine.source_ref.like(f"%{clean_ref}%"),
+                    ),
+                    PaymentLine.state == PaymentState.CONFIRMED.value,
+                    PaymentLine.evidence_level == EvidenceLevel.L2.value,
+                )
+            ).scalars().first()
+            if existing_ref:
+                append_event(
+                    session,
+                    tenant_id=tenant_id,
+                    event_type="payment.duplicate_flagged",
+                    aggregate_type="payment_line",
+                    aggregate_id=existing_ref.id,
+                    actor_id=user_id,
+                    payload={
+                        "attempted_reference": clean_ref,
+                        "existing_payment_line_id": str(existing_ref.id),
+                        "source": "pos_checkout",
+                    },
+                )
+                ts_str = existing_ref.created_at.strftime("%Y-%m-%d %H:%M UTC") if existing_ref.created_at else "earlier"
+                raise DuplicatePOSReferenceError(
+                    f"Digital transaction reference '{clean_ref}' has already been verified on {ts_str} — DO NOT RELEASE GOODS."
+                )
+
         evidence = (
             EvidenceLevel.L2.value
-            if (m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr") and t.reference)
+            if (is_digital and clean_ref)
             else (
                 EvidenceLevel.L4.value
-                if m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr")
+                if is_digital
                 else EvidenceLevel.L3.value
             )
         )
@@ -334,12 +412,12 @@ def execute_pos_checkout(
         payment_line = PaymentLine(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
-            source_ref=f"POS-{m.upper()}-{t.reference or clean_idemp[:6]}",
+            source_ref=f"POS-{m.upper()}-{clean_ref or clean_idemp[:6]}",
             row_key=t_row_key,
             amount_santim=t.amount_santim,
             value_date=today_date,
             counterparty_name=retailer.name,
-            raw_reference=t.reference or f"POS checkout tender via {m}",
+            raw_reference=clean_ref or f"POS checkout tender via {m}",
             evidence_level=evidence,
             state=PaymentState.CONFIRMED.value,
             is_previously_reversed=False,
@@ -347,6 +425,25 @@ def execute_pos_checkout(
         )
         session.add(payment_line)
         session.flush()
+
+        if evidence == EvidenceLevel.L2.value and clean_ref:
+            append_event(
+                session,
+                tenant_id=tenant_id,
+                event_type="payment.verified",
+                aggregate_type="payment_line",
+                aggregate_id=payment_line.id,
+                actor_id=user_id,
+                payload={
+                    "payment_line_id": str(payment_line.id),
+                    "provider": "cbe" if "cbe" in m else "telebirr",
+                    "reference": clean_ref,
+                    "amount_santim": t.amount_santim,
+                    "amount_etb": santim_to_etb(t.amount_santim),
+                    "evidence_level": EvidenceLevel.L2.value,
+                    "invoice_id": str(invoice.id),
+                },
+            )
 
         match = PaymentMatch(
             id=uuid.uuid4(),
@@ -400,5 +497,240 @@ def execute_pos_checkout(
         credit_remaining_santim=tender_summary.credit_santim,
         items_count=len(resolved_items),
         created_at=now_utc,
+        is_idempotent_replay=False,
+    )
+
+
+@dataclass(frozen=True)
+class SMSSaleSuggestion:
+    product_id: uuid.UUID
+    sku: str
+    name: str
+    quantity: int
+    unit_price_santim: int
+    total_santim: int
+    on_hand: int
+
+
+@dataclass(frozen=True)
+class SMSSalePreviewResult:
+    amount_santim: int
+    method: str
+    reference_code: str
+    payer_name: str | None
+    timestamp: str
+    already_recorded: bool
+    already_recorded_at: str | None
+    suggestions: list[SMSSaleSuggestion]
+
+
+def preview_sms_sale(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    sms_text: str,
+) -> SMSSalePreviewResult:
+    """
+    Read-only helper: parses a Telebirr/CBE SMS, checks if reference_code was already
+    recorded, and returns exact-match single-SKU product suggestions where
+    quantity * selling_price_santim == amount_santim.
+    """
+    set_tenant(session, tenant_id)
+    parsed = parse_payment_receipt_text(sms_text)
+    if parsed.amount_santim <= 0:
+        raise POSValidationError("Could not extract a valid ETB amount from SMS text.")
+
+    method = "cbe_birr" if parsed.provider == "cbe" else "telebirr"
+
+    existing_ref = session.execute(
+        select(PaymentLine).where(
+            PaymentLine.tenant_id == tenant_id,
+            or_(
+                PaymentLine.raw_reference == parsed.reference,
+                PaymentLine.source_ref.like(f"%{parsed.reference}%"),
+            ),
+            PaymentLine.state == PaymentState.CONFIRMED.value,
+            PaymentLine.evidence_level == EvidenceLevel.L2.value,
+        )
+    ).scalars().first()
+
+    products = session.execute(
+        select(Product).where(
+            Product.tenant_id == tenant_id,
+            Product.is_active == True,  # noqa: E712
+        )
+    ).scalars().all()
+
+    suggestions: list[SMSSaleSuggestion] = []
+    for p in products:
+        if p.selling_price_santim > 0 and parsed.amount_santim % p.selling_price_santim == 0:
+            qty = parsed.amount_santim // p.selling_price_santim
+            if qty >= 1:
+                on_hand = get_total_stock_on_hand(session, tenant_id, p.id)
+                suggestions.append(
+                    SMSSaleSuggestion(
+                        product_id=p.id,
+                        sku=p.sku,
+                        name=p.name,
+                        quantity=qty,
+                        unit_price_santim=p.selling_price_santim,
+                        total_santim=parsed.amount_santim,
+                        on_hand=on_hand,
+                    )
+                )
+
+    suggestions.sort(key=lambda s: (0 if s.on_hand >= s.quantity else 1, s.quantity, s.name))
+
+    return SMSSalePreviewResult(
+        amount_santim=parsed.amount_santim,
+        method=method,
+        reference_code=parsed.reference,
+        payer_name=parsed.payer_name,
+        timestamp=(parsed.value_date or datetime.now(timezone.utc).date()).isoformat(),
+        already_recorded=existing_ref is not None,
+        already_recorded_at=existing_ref.created_at.isoformat() if existing_ref and existing_ref.created_at else None,
+        suggestions=suggestions[:8],
+    )
+
+
+@dataclass(frozen=True)
+class POSVoidResult:
+    invoice_id: uuid.UUID
+    invoice_number: str
+    total_santim: int
+    cash_refund_santim: int
+    restored_units: int
+    reason: str
+    voided_at: datetime
+    is_idempotent_replay: bool = False
+
+
+def void_pos_sale(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    user_role: str,
+    invoice_id: uuid.UUID,
+    reason: str,
+    idempotency_key: str,
+) -> POSVoidResult:
+    """
+    Controlled Owner/Manager POS sale void:
+      - Enforces RBAC (Owner/Manager/Admin only; Cashiers 403).
+      - Idempotent via idempotency_key in append-only pos.sale_voided events.
+      - Restores InvoiceItem quantities to stock_levels, reverses payment matches/lines,
+        marks Invoice VOID, and emits pos.sale_voided.
+    """
+    set_tenant(session, tenant_id)
+
+    if user_role.lower() not in ("owner", "manager", "admin"):
+        raise POSPermissionError("Only an Owner or Manager can void a POS sale.")
+
+    clean_reason = reason.strip()
+    if not clean_reason:
+        raise POSValidationError("Void reason is required.")
+
+    clean_idemp = idempotency_key.strip()
+    if not clean_idemp:
+        raise POSValidationError("Idempotency key is required.")
+
+    # Idempotency check
+    prior_voids = session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "pos.sale_voided",
+        ).order_by(Event.created_at.desc())
+    ).scalars().all()
+    for ev in prior_voids:
+        if ev.payload.get("idempotency_key") == clean_idemp:
+            return POSVoidResult(
+                invoice_id=uuid.UUID(ev.payload["invoice_id"]),
+                invoice_number=str(ev.payload["invoice_number"]),
+                total_santim=int(ev.payload["total_santim"]),
+                cash_refund_santim=int(ev.payload.get("cash_refund_santim", 0)),
+                restored_units=int(ev.payload.get("restored_units", 0)),
+                reason=str(ev.payload.get("reason") or clean_reason),
+                voided_at=ev.created_at,
+                is_idempotent_replay=True,
+            )
+
+    invoice = session.execute(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if not invoice:
+        raise POSValidationError("POS invoice not found.")
+    if invoice.state == InvoiceState.VOID.value:
+        raise POSValidationError(f"Invoice '{invoice.invoice_number}' is already voided.")
+
+    wh = get_primary_warehouse(session, tenant_id)
+    if not wh:
+        raise POSValidationError("No warehouse found to restore voided stock.")
+
+    restored_units = 0
+    for item in invoice.items:
+        if item.product_id and item.quantity > 0:
+            receive_stock(
+                session,
+                tenant_id=tenant_id,
+                product_id=item.product_id,
+                warehouse_id=wh.id,
+                quantity=item.quantity,
+                unit_cost_santim=item.unit_cost_santim,
+                actor_id=user_id,
+                reference_id=str(invoice.id),
+                reason=f"Void POS Sale {invoice.invoice_number}: {clean_reason}",
+            )
+            restored_units += item.quantity
+
+    # Reverse immediate payment matches & lines
+    cash_refund_santim = 0
+    matches = session.execute(
+        select(PaymentMatch).where(
+            PaymentMatch.tenant_id == tenant_id,
+            PaymentMatch.invoice_id == invoice.id,
+            PaymentMatch.state == MatchState.CONFIRMED.value,
+        )
+    ).scalars().all()
+    for m in matches:
+        m.state = MatchState.REVERSED.value
+        pl = m.payment_line
+        if pl:
+            if "CASH" in (pl.source_ref or "").upper():
+                cash_refund_santim += m.matched_santim
+            if not (pl.source_ref or "").upper().startswith("REPAY-"):
+                pl.state = PaymentState.REJECTED.value
+
+    invoice.state = InvoiceState.VOID.value
+    now_utc = datetime.now(timezone.utc)
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="pos.sale_voided",
+        aggregate_type="invoice",
+        aggregate_id=invoice.id,
+        actor_id=user_id,
+        payload={
+            "invoice_id": str(invoice.id),
+            "invoice_number": invoice.invoice_number,
+            "issued_date": invoice.issued_date.isoformat(),
+            "void_date": now_utc.date().isoformat(),
+            "total_santim": invoice.amount_santim,
+            "cash_refund_santim": cash_refund_santim,
+            "restored_units": restored_units,
+            "reason": clean_reason,
+            "idempotency_key": clean_idemp,
+        },
+    )
+
+    return POSVoidResult(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        total_santim=invoice.amount_santim,
+        cash_refund_santim=cash_refund_santim,
+        restored_units=restored_units,
+        reason=clean_reason,
+        voided_at=now_utc,
         is_idempotent_replay=False,
     )

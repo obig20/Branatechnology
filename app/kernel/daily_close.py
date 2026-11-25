@@ -24,8 +24,9 @@ from sqlalchemy.orm import Session
 
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, PaymentState
 from app.kernel.events import append_event
+from app.kernel.expenses import list_cash_expenses
 from app.kernel.models import Event, Invoice, PaymentLine, PaymentMatch
-from app.kernel.money import validate_santim
+from app.kernel.money import santim_to_etb, validate_santim
 from app.kernel.tenant import set_tenant
 
 LARGE_VARIANCE_THRESHOLD_SANTIM = 5000  # 50.00 ETB
@@ -59,6 +60,10 @@ class DailyClosePreview:
     is_already_closed: bool
     closed_at: datetime | None = None
     existing_variance_santim: int | None = None
+    cash_inflows_santim: int = 0
+    total_expenses_santim: int = 0
+    voided_cash_refunds_santim: int = 0
+    expense_breakdown_santim: dict[str, int] | None = None
 
 
 @dataclass
@@ -77,6 +82,8 @@ class DailyCloseResult:
     variance_reason_note: str | None
     closed_by: uuid.UUID
     closed_at: datetime
+    total_expenses_santim: int = 0
+    voided_cash_refunds_santim: int = 0
 
 
 def get_daily_close_preview(
@@ -186,10 +193,28 @@ def get_daily_close_preview(
     credit_repaid_santim = sum(pl.amount_santim for pl in repayment_lines)
     net_receivables_delta = credit_issued_santim - credit_repaid_santim
 
+    # 4. Cash Expenses & Prior-Day Cash Void Refunds
+    _exp_items, total_expenses_santim, expense_breakdown_santim = list_cash_expenses(
+        session, tenant_id=tenant_id, shift_date=shift_date
+    )
+
+    void_events = session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "pos.sale_voided",
+        )
+    ).scalars().all()
+    prior_day_void_cash_refunds_santim = 0
+    for vev in void_events:
+        if vev.payload.get("void_date") == shift_date.isoformat() and vev.payload.get("issued_date") != shift_date.isoformat():
+            prior_day_void_cash_refunds_santim += int(vev.payload.get("cash_refund_santim", 0))
+
+    net_expected_cash_santim = cash_santim - total_expenses_santim - prior_day_void_cash_refunds_santim
+
     return DailyClosePreview(
         shift_date=shift_date,
         tenant_id=tenant_id,
-        expected_cash_santim=cash_santim,
+        expected_cash_santim=net_expected_cash_santim,
         expected_telebirr_santim=telebirr_santim,
         expected_cbe_santim=cbe_santim,
         digital_l2_verified_count=l2_count,
@@ -201,6 +226,10 @@ def get_daily_close_preview(
         is_already_closed=existing_event is not None,
         closed_at=existing_event.created_at if existing_event else None,
         existing_variance_santim=existing_event.payload.get("cash_variance_santim") if existing_event else None,
+        cash_inflows_santim=cash_santim,
+        total_expenses_santim=total_expenses_santim,
+        voided_cash_refunds_santim=prior_day_void_cash_refunds_santim,
+        expense_breakdown_santim=expense_breakdown_santim,
     )
 
 
@@ -282,6 +311,8 @@ def submit_daily_close(
             "credit_repaid_santim": preview.credit_repaid_santim,
             "net_receivables_delta_santim": preview.net_receivables_delta_santim,
             "gross_sales_santim": preview.gross_sales_santim,
+            "total_expenses_santim": preview.total_expenses_santim,
+            "voided_cash_refunds_santim": preview.voided_cash_refunds_santim,
             "variance_reason_note": variance_reason_note.strip() if variance_reason_note else None,
             "closed_by_role": user_role,
         },
@@ -302,4 +333,6 @@ def submit_daily_close(
         variance_reason_note=variance_reason_note,
         closed_by=user_id,
         closed_at=now_utc,
+        total_expenses_santim=preview.total_expenses_santim,
+        voided_cash_refunds_santim=preview.voided_cash_refunds_santim,
     )

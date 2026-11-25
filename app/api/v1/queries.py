@@ -71,6 +71,7 @@ def _shop_out(
     summary: RetailerAgingSummary | None,
     last_sale: date | None,
     today: date,
+    credit_limit_santim: int | None = None,
 ) -> ShopOut:
     return ShopOut(
         id=str(retailer_id),
@@ -80,6 +81,7 @@ def _shop_out(
         owed=santim_to_etb(summary.total_outstanding_santim if summary else 0),
         overdueDays=_max_overdue_days(summary) if summary else 0,
         lastSale=relative_day(last_sale, today),
+        creditLimitEtb=santim_to_etb(credit_limit_santim) if credit_limit_santim is not None else None,
     )
 
 
@@ -152,6 +154,7 @@ def build_shop_list(session: Session, tenant_id: uuid.UUID, now: datetime) -> li
             summary=summaries.get(r.id),
             last_sale=last_sales.get(r.id),
             today=today,
+            credit_limit_santim=r.credit_limit_santim,
         )
         for r in ordered
     ]
