@@ -58,7 +58,12 @@ class Settings(BaseSettings):
     # CORS: browser origins allowed to call the /api/v1 JSON API (the PWA).
     # Explicit origins only — "*" is rejected because the API accepts credentials.
     # Override with CORS_ALLOWED_ORIGINS='["https://app.example.com"]'.
-    cors_allowed_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
+    cors_allowed_origins: list[str] = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    ]
 
     @field_validator("cors_allowed_origins")
     @classmethod

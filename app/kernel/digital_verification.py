@@ -229,8 +229,9 @@ def verify_and_record_digital_receipt(
                 "existing_amount_santim": existing.amount_santim,
             },
         )
+        ts_str = existing.created_at.strftime("%Y-%m-%d %H:%M UTC") if existing.created_at else "earlier"
         raise DuplicatePaymentReferenceError(
-            f"Digital transaction reference '{ref}' has already been verified and confirmed."
+            f"Digital transaction reference '{ref}' has already been verified on {ts_str} — DO NOT RELEASE GOODS."
         )
 
     now_utc = datetime.now(timezone.utc)
