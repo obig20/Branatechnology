@@ -284,6 +284,10 @@ class DailyClosePreviewOut(BaseModel):
     isAlreadyClosed: bool
     closedAt: str | None = None
     existingVarianceEtb: float | None = None
+    cashInflowsEtb: float = 0.0
+    totalExpensesEtb: float = 0.0
+    voidedCashRefundsEtb: float = 0.0
+    expenseBreakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class DailyCloseSubmitIn(BaseModel):
@@ -308,6 +312,55 @@ class DailyCloseResultOut(BaseModel):
     netReceivablesDeltaEtb: float
     varianceReasonNote: str | None = None
     closedAt: str
+    totalExpensesEtb: float = 0.0
+    voidedCashRefundsEtb: float = 0.0
+
+
+class ExpenseIn(BaseModel):
+    idempotencyKey: str
+    amount: float
+    category: str
+    note: str
+    reference: str | None = None
+    expenseDate: str | None = None
+
+
+class ExpenseOut(BaseModel):
+    ok: bool = True
+    expenseId: str
+    shiftDate: str
+    amountEtb: float
+    amountSantim: int
+    category: str
+    note: str
+    reference: str | None = None
+    recordedAt: str
+    isIdempotentReplay: bool = False
+
+
+class ExpenseListOut(BaseModel):
+    shiftDate: str
+    totalExpensesEtb: float
+    totalExpensesSantim: int
+    breakdownEtb: dict[str, float]
+    expenses: list[ExpenseOut]
+
+
+class POSVoidIn(BaseModel):
+    reason: str
+    idempotencyKey: str
+
+
+class POSVoidOut(BaseModel):
+    ok: bool = True
+    invoiceId: str
+    invoiceNumber: str
+    totalEtb: float
+    cashRefundEtb: float
+    restoredUnits: int
+    reason: str
+    voidedAt: str
+    isIdempotentReplay: bool = False
 
 
 class DailyBriefingWhatHappenedOut(BaseModel):
@@ -324,6 +377,9 @@ class DailyBriefingWhatHappenedOut(BaseModel):
     grossMarginPct: float = 0.0
     totalCogsSantim: int = 0
     grossProfitSantim: int = 0
+    cashExpensesEtb: float = 0.0
+    netCashFlowEtb: float = 0.0
+    voidedSalesCount: int = 0
 
 
 class DailyBriefingTopSKUOut(BaseModel):
@@ -339,6 +395,7 @@ class DailyBriefingWhyItHappenedOut(BaseModel):
     creditExpansionNarrative: str
     tenderMixNarrative: str
     grossMarginNarrative: str = ""
+    expenseInsightNarrative: str = ""
 
 
 class DailyBriefingActionItemOut(BaseModel):

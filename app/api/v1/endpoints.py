@@ -47,6 +47,9 @@ from app.api.v1.schemas import (
     DigitalVerifyIn,
     DigitalVerifyOut,
     DisputeIn,
+    ExpenseIn,
+    ExpenseListOut,
+    ExpenseOut,
     InvoiceAllocationOut,
     MarginCompressionAlertOut,
     MarginHealthOut,
@@ -57,6 +60,8 @@ from app.api.v1.schemas import (
     POSCheckoutIn,
     POSCheckoutOut,
     POSProductLookupOut,
+    POSVoidIn,
+    POSVoidOut,
     SMSSalePreviewIn,
     SMSSalePreviewOut,
     SMSSaleSuggestionOut,
@@ -115,6 +120,12 @@ from app.kernel.credits import (
     RetailerNotFoundError,
     record_credit_repayment,
 )
+from app.kernel.expenses import (
+    ExpensePermissionError,
+    ExpenseValidationError,
+    list_cash_expenses,
+    record_cash_expense,
+)
 from app.kernel.pos import (
     DuplicatePOSReferenceError,
     POSCreditLimitError,
@@ -124,6 +135,7 @@ from app.kernel.pos import (
     POSValidationError,
     execute_pos_checkout,
     preview_sms_sale,
+    void_pos_sale,
 )
 from app.inventory.analytics import compute_inventory_margin_health
 from app.inventory.exceptions import (
@@ -890,6 +902,143 @@ def get_credit_insights(
 # ---------------------------------------------------------------------------
 # H. Point of Sale (POS) Checkout, Barcode Lookup & Shift BI
 # ---------------------------------------------------------------------------
+@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+def record_expense_endpoint(
+    body: ExpenseIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Record a daily petty cash expense outflow in integer santim."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    try:
+        amount_santim = etb_to_santim(body.amount)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    target_date = None
+    if body.expenseDate:
+        try:
+            target_date = datetime.strptime(body.expenseDate.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid expenseDate. Expected YYYY-MM-DD.")
+
+    try:
+        res = record_cash_expense(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user.role,
+            idempotency_key=body.idempotencyKey,
+            amount_santim=amount_santim,
+            category=body.category,
+            note=body.note,
+            reference=body.reference,
+            expense_date=target_date,
+        )
+        session.commit()
+    except ExpensePermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ExpenseValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return ExpenseOut(
+        ok=True,
+        expenseId=str(res.expense_id),
+        shiftDate=res.shift_date.isoformat(),
+        amountEtb=res.amount_etb,
+        amountSantim=res.amount_santim,
+        category=res.category,
+        note=res.note,
+        reference=res.reference,
+        recordedAt=res.recorded_at.isoformat(),
+        isIdempotentReplay=res.is_idempotent_replay,
+    )
+
+
+@router.get("/expenses", response_model=ExpenseListOut)
+def list_expenses_endpoint(
+    date_str: str | None = None,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """List cash expenses for a given date (defaults to today UTC)."""
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    target_date = datetime.now(timezone.utc).date()
+    if date_str:
+        try:
+            target_date = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid date_str. Expected YYYY-MM-DD.")
+
+    items, total_santim, breakdown = list_cash_expenses(session, tenant_id=tenant.id, shift_date=target_date)
+    return ExpenseListOut(
+        shiftDate=target_date.isoformat(),
+        totalExpensesEtb=santim_to_etb(total_santim),
+        totalExpensesSantim=total_santim,
+        breakdownEtb={k: santim_to_etb(v) for k, v in breakdown.items()},
+        expenses=[
+            ExpenseOut(
+                ok=True,
+                expenseId=str(it.expense_id),
+                shiftDate=it.shift_date.isoformat(),
+                amountEtb=it.amount_etb,
+                amountSantim=it.amount_santim,
+                category=it.category,
+                note=it.note,
+                reference=it.reference,
+                recordedAt=it.recorded_at.isoformat(),
+                isIdempotentReplay=False,
+            )
+            for it in items
+        ],
+    )
+
+
+@router.post("/pos/sales/{invoice_id}/void", response_model=POSVoidOut)
+def void_pos_sale_endpoint(
+    invoice_id: str,
+    body: POSVoidIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Owner/Manager-only controlled POS sale void with atomic stock restoration."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    inv_uuid = _parse_uuid(invoice_id, "invoice_id")
+    try:
+        res = void_pos_sale(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            user_role=user.role,
+            invoice_id=inv_uuid,
+            reason=body.reason,
+            idempotency_key=body.idempotencyKey,
+        )
+        session.commit()
+    except POSPermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except POSValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return POSVoidOut(
+        ok=True,
+        invoiceId=str(res.invoice_id),
+        invoiceNumber=res.invoice_number,
+        totalEtb=santim_to_etb(res.total_santim),
+        cashRefundEtb=santim_to_etb(res.cash_refund_santim),
+        restoredUnits=res.restored_units,
+        reason=res.reason,
+        voidedAt=res.voided_at.isoformat(),
+        isIdempotentReplay=res.is_idempotent_replay,
+    )
+
+
 @router.post("/pos/checkout", response_model=POSCheckoutOut)
 def pos_checkout(
     body: POSCheckoutIn,
@@ -1246,6 +1395,13 @@ def get_daily_close_preview_endpoint(
         isAlreadyClosed=preview.is_already_closed,
         closedAt=format_timestamp(preview.closed_at, now_utc) if preview.closed_at else None,
         existingVarianceEtb=santim_to_etb(preview.existing_variance_santim) if preview.existing_variance_santim is not None else None,
+        cashInflowsEtb=santim_to_etb(preview.cash_inflows_santim),
+        totalExpensesEtb=santim_to_etb(preview.total_expenses_santim),
+        voidedCashRefundsEtb=santim_to_etb(preview.voided_cash_refunds_santim),
+        expenseBreakdown={
+            k: santim_to_etb(v)
+            for k, v in (preview.expense_breakdown_santim or {}).items()
+        },
     )
 
 
@@ -1313,6 +1469,8 @@ def submit_daily_close_endpoint(
         netReceivablesDeltaEtb=santim_to_etb(result.net_receivables_delta_santim),
         varianceReasonNote=result.variance_reason_note,
         closedAt=format_timestamp(result.closed_at, now_utc),
+        totalExpensesEtb=santim_to_etb(result.total_expenses_santim),
+        voidedCashRefundsEtb=santim_to_etb(result.voided_cash_refunds_santim),
     )
 
 
@@ -1392,6 +1550,9 @@ def get_daily_close_briefing_endpoint(
             grossMarginPct=briefing.what_happened.gross_margin_pct,
             totalCogsSantim=briefing.what_happened.total_cogs_santim,
             grossProfitSantim=briefing.what_happened.gross_profit_santim,
+            cashExpensesEtb=briefing.what_happened.cash_expenses_etb,
+            netCashFlowEtb=briefing.what_happened.net_cash_flow_etb,
+            voidedSalesCount=briefing.what_happened.voided_sales_count,
         ),
         whyItHappened=DailyBriefingWhyItHappenedOut(
             topRevenueSkus=[
@@ -1407,6 +1568,7 @@ def get_daily_close_briefing_endpoint(
             creditExpansionNarrative=briefing.why_it_happened.credit_expansion_narrative,
             tenderMixNarrative=briefing.why_it_happened.tender_mix_narrative,
             grossMarginNarrative=briefing.why_it_happened.gross_margin_narrative,
+            expenseInsightNarrative=briefing.why_it_happened.expense_insight_narrative,
         ),
         whatToDoTomorrow=DailyBriefingWhatToDoTomorrowOut(
             prioritizedActions=[

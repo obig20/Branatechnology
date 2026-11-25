@@ -24,7 +24,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
-from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product, get_total_stock_on_hand
+from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product, get_total_stock_on_hand, receive_stock
 from app.kernel.digital_verification import parse_payment_receipt_text
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, MatchTier, PaymentState
 from app.kernel.events import append_event
@@ -590,4 +590,147 @@ def preview_sms_sale(
         already_recorded=existing_ref is not None,
         already_recorded_at=existing_ref.created_at.isoformat() if existing_ref and existing_ref.created_at else None,
         suggestions=suggestions[:8],
+    )
+
+
+@dataclass(frozen=True)
+class POSVoidResult:
+    invoice_id: uuid.UUID
+    invoice_number: str
+    total_santim: int
+    cash_refund_santim: int
+    restored_units: int
+    reason: str
+    voided_at: datetime
+    is_idempotent_replay: bool = False
+
+
+def void_pos_sale(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    user_role: str,
+    invoice_id: uuid.UUID,
+    reason: str,
+    idempotency_key: str,
+) -> POSVoidResult:
+    """
+    Controlled Owner/Manager POS sale void:
+      - Enforces RBAC (Owner/Manager/Admin only; Cashiers 403).
+      - Idempotent via idempotency_key in append-only pos.sale_voided events.
+      - Restores InvoiceItem quantities to stock_levels, reverses payment matches/lines,
+        marks Invoice VOID, and emits pos.sale_voided.
+    """
+    set_tenant(session, tenant_id)
+
+    if user_role.lower() not in ("owner", "manager", "admin"):
+        raise POSPermissionError("Only an Owner or Manager can void a POS sale.")
+
+    clean_reason = reason.strip()
+    if not clean_reason:
+        raise POSValidationError("Void reason is required.")
+
+    clean_idemp = idempotency_key.strip()
+    if not clean_idemp:
+        raise POSValidationError("Idempotency key is required.")
+
+    # Idempotency check
+    prior_voids = session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "pos.sale_voided",
+        ).order_by(Event.created_at.desc())
+    ).scalars().all()
+    for ev in prior_voids:
+        if ev.payload.get("idempotency_key") == clean_idemp:
+            return POSVoidResult(
+                invoice_id=uuid.UUID(ev.payload["invoice_id"]),
+                invoice_number=str(ev.payload["invoice_number"]),
+                total_santim=int(ev.payload["total_santim"]),
+                cash_refund_santim=int(ev.payload.get("cash_refund_santim", 0)),
+                restored_units=int(ev.payload.get("restored_units", 0)),
+                reason=str(ev.payload.get("reason") or clean_reason),
+                voided_at=ev.created_at,
+                is_idempotent_replay=True,
+            )
+
+    invoice = session.execute(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if not invoice:
+        raise POSValidationError("POS invoice not found.")
+    if invoice.state == InvoiceState.VOID.value:
+        raise POSValidationError(f"Invoice '{invoice.invoice_number}' is already voided.")
+
+    wh = get_primary_warehouse(session, tenant_id)
+    if not wh:
+        raise POSValidationError("No warehouse found to restore voided stock.")
+
+    restored_units = 0
+    for item in invoice.items:
+        if item.product_id and item.quantity > 0:
+            receive_stock(
+                session,
+                tenant_id=tenant_id,
+                product_id=item.product_id,
+                warehouse_id=wh.id,
+                quantity=item.quantity,
+                unit_cost_santim=item.unit_cost_santim,
+                actor_id=user_id,
+                reference_id=str(invoice.id),
+                reason=f"Void POS Sale {invoice.invoice_number}: {clean_reason}",
+            )
+            restored_units += item.quantity
+
+    # Reverse immediate payment matches & lines
+    cash_refund_santim = 0
+    matches = session.execute(
+        select(PaymentMatch).where(
+            PaymentMatch.tenant_id == tenant_id,
+            PaymentMatch.invoice_id == invoice.id,
+            PaymentMatch.state == MatchState.CONFIRMED.value,
+        )
+    ).scalars().all()
+    for m in matches:
+        m.state = MatchState.REVERSED.value
+        pl = m.payment_line
+        if pl:
+            if "CASH" in (pl.source_ref or "").upper():
+                cash_refund_santim += m.matched_santim
+            if not (pl.source_ref or "").upper().startswith("REPAY-"):
+                pl.state = PaymentState.REJECTED.value
+
+    invoice.state = InvoiceState.VOID.value
+    now_utc = datetime.now(timezone.utc)
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="pos.sale_voided",
+        aggregate_type="invoice",
+        aggregate_id=invoice.id,
+        actor_id=user_id,
+        payload={
+            "invoice_id": str(invoice.id),
+            "invoice_number": invoice.invoice_number,
+            "issued_date": invoice.issued_date.isoformat(),
+            "void_date": now_utc.date().isoformat(),
+            "total_santim": invoice.amount_santim,
+            "cash_refund_santim": cash_refund_santim,
+            "restored_units": restored_units,
+            "reason": clean_reason,
+            "idempotency_key": clean_idemp,
+        },
+    )
+
+    return POSVoidResult(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        total_santim=invoice.amount_santim,
+        cash_refund_santim=cash_refund_santim,
+        restored_units=restored_units,
+        reason=clean_reason,
+        voided_at=now_utc,
+        is_idempotent_replay=False,
     )
