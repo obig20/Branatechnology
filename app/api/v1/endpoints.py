@@ -57,17 +57,24 @@ from app.api.v1.schemas import (
     POSCheckoutIn,
     POSCheckoutOut,
     POSProductLookupOut,
+    POSReceiptLineItemOut,
+    POSReceiptOut,
+    POSReceiptTenderOut,
     POSShiftSummaryOut,
     POSStockAlertOut,
     POSTenderShareOut,
     POSTenderSummaryOut,
     POSTopSKUOut,
+    ReceiptLogShareIn,
+    ReceiptLogShareOut,
     ReceiveBatchIn,
     ReceiveBatchLineOut,
     ReceiveBatchOut,
     RecentCostChangeOut,
     RepaymentIn,
     RepaymentOut,
+    RepaymentReceiptAllocationOut,
+    RepaymentReceiptOut,
     ReviewItemOut,
     SaleIn,
     ShopOut,
@@ -138,6 +145,13 @@ from app.kernel.digital_verification import (
     InvalidReceiptError,
     PaymentLineNotFoundError,
     verify_and_record_digital_receipt,
+)
+from app.kernel.receipts import (
+    InvalidReceiptShareError,
+    ReceiptNotFoundError,
+    build_pos_receipt,
+    build_repayment_receipt,
+    log_receipt_share,
 )
 from app.reports.digital_leakage_audit import compute_digital_leakage_audit
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
@@ -1502,6 +1516,193 @@ def get_inventory_margin_health_endpoint(
             )
             for c in report["recent_cost_changes"]
         ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# K. Bilingual Receipt Sharing & Print Audit (Module 007)
+# ---------------------------------------------------------------------------
+@router.get("/receipts/pos/{invoice_id}", response_model=POSReceiptOut)
+def get_pos_receipt_endpoint(
+    invoice_id: str,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Return canonical bilingual (Amharic + English) receipt & 32-column ESC/POS lines
+    for a completed POS checkout invoice. Enforces strict Tenant RLS (set_tenant).
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    inv_uuid = _parse_uuid(invoice_id, "invoiceId")
+    try:
+        receipt = build_pos_receipt(session, tenant_id=tenant.id, invoice_id=inv_uuid)
+    except ReceiptNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return POSReceiptOut(
+        invoiceId=str(receipt.invoice_id),
+        receiptNumber=receipt.receipt_number,
+        dateTimeIso=receipt.date_time_iso,
+        dateTimeEatFormatted=receipt.date_time_eat_formatted,
+        shopName=receipt.shop_name,
+        shopPhone=receipt.shop_phone,
+        shopTin=receipt.shop_tin,
+        customerId=str(receipt.customer_id),
+        customerName=receipt.customer_name,
+        customerPhone=receipt.customer_phone,
+        items=[
+            POSReceiptLineItemOut(
+                productId=str(it.product_id),
+                sku=it.sku,
+                name=it.name,
+                quantity=it.quantity,
+                uom=it.uom,
+                unitPriceSantim=it.unit_price_santim,
+                unitPriceEtb=santim_to_etb(it.unit_price_santim),
+                subtotalSantim=it.subtotal_santim,
+                subtotalEtb=santim_to_etb(it.subtotal_santim),
+            )
+            for it in receipt.items
+        ],
+        subtotalSantim=receipt.subtotal_santim,
+        subtotalEtb=santim_to_etb(receipt.subtotal_santim),
+        discountSantim=receipt.discount_santim,
+        discountEtb=santim_to_etb(receipt.discount_santim),
+        totalSantim=receipt.total_santim,
+        totalEtb=santim_to_etb(receipt.total_santim),
+        tenders=[
+            POSReceiptTenderOut(
+                method=td.method,
+                labelEn=td.label_en,
+                labelAm=td.label_am,
+                amountSantim=td.amount_santim,
+                amountEtb=santim_to_etb(td.amount_santim),
+                reference=td.reference,
+                evidenceLevel=td.evidence_level,
+                statusLabelEn=td.status_label_en,
+                statusLabelAm=td.status_label_am,
+            )
+            for td in receipt.tenders
+        ],
+        creditAddedSantim=receipt.credit_added_santim,
+        creditAddedEtb=santim_to_etb(receipt.credit_added_santim),
+        invoiceRemainingSantim=receipt.invoice_remaining_santim,
+        invoiceRemainingEtb=santim_to_etb(receipt.invoice_remaining_santim),
+        customerOpenBalanceSantim=receipt.customer_open_balance_santim,
+        customerOpenBalanceEtb=santim_to_etb(receipt.customer_open_balance_santim),
+        textBilingual=receipt.text_bilingual,
+        textAm=receipt.text_am,
+        textEn=receipt.text_en,
+        escposLines=receipt.escpos_lines,
+    )
+
+
+@router.get("/receipts/repayment/{payment_line_id}", response_model=RepaymentReceiptOut)
+def get_repayment_receipt_endpoint(
+    payment_line_id: str,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Return canonical bilingual credit repayment receipt by payment line UUID, event UUID,
+    or repayment reference / idempotency key. Enforces strict Tenant RLS (set_tenant).
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    try:
+        receipt = build_repayment_receipt(
+            session,
+            tenant_id=tenant.id,
+            payment_line_or_ref=payment_line_id,
+        )
+    except ReceiptNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return RepaymentReceiptOut(
+        repaymentId=str(receipt.repayment_id),
+        receiptNumber=receipt.receipt_number,
+        dateTimeIso=receipt.date_time_iso,
+        dateTimeEatFormatted=receipt.date_time_eat_formatted,
+        shopName=receipt.shop_name,
+        shopPhone=receipt.shop_phone,
+        shopTin=receipt.shop_tin,
+        customerId=str(receipt.customer_id),
+        customerName=receipt.customer_name,
+        customerPhone=receipt.customer_phone,
+        previousBalanceSantim=receipt.previous_balance_santim,
+        previousBalanceEtb=santim_to_etb(receipt.previous_balance_santim),
+        amountPaidSantim=receipt.amount_paid_santim,
+        amountPaidEtb=santim_to_etb(receipt.amount_paid_santim),
+        remainingBalanceSantim=receipt.remaining_balance_santim,
+        remainingBalanceEtb=santim_to_etb(receipt.remaining_balance_santim),
+        paymentMethod=receipt.payment_method,
+        reference=receipt.reference,
+        evidenceLevel=receipt.evidence_level,
+        notes=receipt.notes,
+        allocations=[
+            RepaymentReceiptAllocationOut(
+                invoiceId=str(a.invoice_id),
+                invoiceNumber=a.invoice_number,
+                allocatedSantim=a.allocated_santim,
+                allocatedEtb=santim_to_etb(a.allocated_santim),
+                remainingSantim=a.remaining_santim,
+                remainingEtb=santim_to_etb(a.remaining_santim),
+                state=a.state,
+            )
+            for a in receipt.allocations
+        ],
+        textBilingual=receipt.text_bilingual,
+        textAm=receipt.text_am,
+        textEn=receipt.text_en,
+        escposLines=receipt.escpos_lines,
+    )
+
+
+@router.post("/receipts/log-share", response_model=ReceiptLogShareOut)
+def log_receipt_share_endpoint(
+    body: ReceiptLogShareIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Append an idempotent `receipt.shared` event into the append-only `events` table
+    when a merchant shares or thermal-prints a receipt.
+    """
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    resource_uuid = _parse_uuid(body.resourceId, "resourceId")
+    try:
+        res = log_receipt_share(
+            session,
+            tenant_id=tenant.id,
+            user_id=user.id,
+            idempotency_key=body.idempotencyKey,
+            receipt_type=body.receiptType,
+            resource_id=resource_uuid,
+            channel=body.channel,
+            language=body.language,
+            has_recipient_phone=bool(body.recipientPhone and body.recipientPhone.strip()),
+        )
+    except ReceiptNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except InvalidReceiptShareError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    session.commit()
+
+    return ReceiptLogShareOut(
+        ok=True,
+        eventId=str(res.event_id),
+        receiptType=res.receipt_type,
+        resourceId=str(res.resource_id),
+        channel=res.channel,
+        language=res.language,
+        isIdempotentReplay=res.is_idempotent_replay,
+        loggedAt=res.logged_at.isoformat(),
     )
 
 

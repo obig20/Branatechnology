@@ -8,6 +8,8 @@ fields are ETB floats derived from integer santim at the response boundary.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
@@ -622,6 +624,140 @@ class MarginHealthOut(BaseModel):
     nearExpiryAlerts: list[BatchHealthAlertOut]
     overstockAlerts: list[BatchHealthAlertOut]
     recentCostChanges: list[RecentCostChangeOut]
+
+
+# ---------------------------------------------------------------------------
+# Module 007: Bilingual (Amharic & English) Receipt Sharing Schemas
+# ---------------------------------------------------------------------------
+class POSReceiptLineItemOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    quantity: int
+    uom: str
+    unitPriceSantim: int
+    unitPriceEtb: float
+    subtotalSantim: int
+    subtotalEtb: float
+
+
+class POSReceiptTenderOut(BaseModel):
+    method: str
+    labelEn: str
+    labelAm: str
+    amountSantim: int
+    amountEtb: float
+    reference: str | None = None
+    evidenceLevel: str | None = None
+    statusLabelEn: str
+    statusLabelAm: str
+
+
+class POSReceiptOut(BaseModel):
+    receiptType: Literal["pos"] = "pos"
+    invoiceId: str
+    receiptNumber: str
+    dateTimeIso: str
+    dateTimeEatFormatted: str
+    shopName: str
+    shopPhone: str | None = None
+    shopTin: str | None = None
+    customerId: str
+    customerName: str
+    customerPhone: str | None = None
+    items: list[POSReceiptLineItemOut]
+    subtotalSantim: int
+    subtotalEtb: float
+    discountSantim: int
+    discountEtb: float
+    totalSantim: int
+    totalEtb: float
+    tenders: list[POSReceiptTenderOut]
+    creditAddedSantim: int
+    creditAddedEtb: float
+    invoiceRemainingSantim: int
+    invoiceRemainingEtb: float
+    customerOpenBalanceSantim: int
+    customerOpenBalanceEtb: float
+    textBilingual: str
+    textAm: str
+    textEn: str
+    escposLines: list[str]
+
+
+class RepaymentReceiptAllocationOut(BaseModel):
+    invoiceId: str
+    invoiceNumber: str
+    allocatedSantim: int
+    allocatedEtb: float
+    remainingSantim: int
+    remainingEtb: float
+    state: str
+
+
+class RepaymentReceiptOut(BaseModel):
+    receiptType: Literal["repayment"] = "repayment"
+    repaymentId: str
+    receiptNumber: str
+    dateTimeIso: str
+    dateTimeEatFormatted: str
+    shopName: str
+    shopPhone: str | None = None
+    shopTin: str | None = None
+    customerId: str
+    customerName: str
+    customerPhone: str | None = None
+    previousBalanceSantim: int
+    previousBalanceEtb: float
+    amountPaidSantim: int
+    amountPaidEtb: float
+    remainingBalanceSantim: int
+    remainingBalanceEtb: float
+    paymentMethod: str
+    reference: str | None = None
+    evidenceLevel: str
+    notes: str | None = None
+    allocations: list[RepaymentReceiptAllocationOut]
+    textBilingual: str
+    textAm: str
+    textEn: str
+    escposLines: list[str]
+
+
+class ReceiptLogShareIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotencyKey: str = Field(
+        min_length=1,
+        max_length=128,
+        validation_alias=AliasChoices("idempotencyKey", "idempotency_key"),
+    )
+    receiptType: Literal["pos", "repayment"] = Field(
+        validation_alias=AliasChoices("receiptType", "receipt_type"),
+    )
+    resourceId: str = Field(
+        min_length=1,
+        max_length=64,
+        validation_alias=AliasChoices("resourceId", "resource_id"),
+    )
+    channel: Literal["whatsapp", "bluetooth_thermal", "copy"]
+    language: Literal["en", "am", "bilingual"] = "bilingual"
+    recipientPhone: str | None = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("recipientPhone", "recipient_phone"),
+    )
+
+
+class ReceiptLogShareOut(BaseModel):
+    ok: bool = True
+    eventId: str
+    receiptType: str
+    resourceId: str
+    channel: str
+    language: str
+    isIdempotentReplay: bool = False
+    loggedAt: str
 
 
 
