@@ -75,6 +75,8 @@ from app.api.v1.schemas import (
     RepaymentOut,
     RepaymentReceiptAllocationOut,
     RepaymentReceiptOut,
+    RetailerCreateIn,
+    RetailerCreateOut,
     ReviewItemOut,
     SaleIn,
     ShopOut,
@@ -85,6 +87,7 @@ from app.api.v1.schemas import (
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
+from app.kernel.events import append_event
 from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier
 from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
@@ -193,6 +196,73 @@ def shops_overdue(
 ):
     set_tenant(session, principal.tenant.id)
     return build_shop_list(session, principal.tenant.id, datetime.now(timezone.utc))
+
+
+@router.post("/retailers", response_model=RetailerCreateOut, status_code=status.HTTP_201_CREATED)
+def create_retailer_endpoint(
+    body: RetailerCreateIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Register a new customer/retailer shop with optional Ethiopian phone & credit limit."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    clean_name = body.name.strip()
+    if not clean_name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Customer name is required.")
+
+    clean_phone: str | None = None
+    if body.phone and body.phone.strip():
+        digits = "".join(ch for ch in body.phone.strip() if ch.isdigit() or ch == "+")
+        if digits.startswith("09") or digits.startswith("07"):
+            clean_phone = "+251" + digits[1:]
+        elif digits.startswith("251") and not digits.startswith("+"):
+            clean_phone = "+" + digits
+        else:
+            clean_phone = digits
+
+    credit_limit_santim = 0
+    if body.creditLimitEtb is not None and body.creditLimitEtb > 0:
+        try:
+            credit_limit_santim = etb_to_santim(body.creditLimitEtb)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    now_utc = datetime.now(timezone.utc)
+    retailer = Retailer(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        name=clean_name,
+        phone=clean_phone,
+        created_at=now_utc,
+    )
+    session.add(retailer)
+    session.flush()
+
+    append_event(
+        session,
+        tenant_id=tenant.id,
+        event_type="retailer.created",
+        aggregate_type="retailer",
+        aggregate_id=retailer.id,
+        actor_id=user.id,
+        payload={
+            "retailer_id": str(retailer.id),
+            "name": clean_name,
+            "phone": clean_phone,
+            "credit_limit_santim": credit_limit_santim,
+        },
+    )
+    session.commit()
+
+    return RetailerCreateOut(
+        ok=True,
+        id=str(retailer.id),
+        name=retailer.name,
+        phone=retailer.phone,
+        creditLimitEtb=santim_to_etb(credit_limit_santim),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1148,6 +1218,7 @@ def verify_digital_payment_endpoint(
         payerName=result.payer_name,
         payerPhone=result.payer_phone,
         verifiedAt=result.verified_at.isoformat(),
+        verificationSource=result.verification_source,
     )
 
 

@@ -19,7 +19,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
+import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -28,6 +30,7 @@ from app.kernel.events import append_event
 from app.kernel.models import Event, PaymentLine
 from app.kernel.money import santim_from_etb_string, santim_to_etb, validate_santim
 from app.kernel.tenant import set_tenant
+from app.settings import settings
 
 
 class InvalidReceiptError(ValueError):
@@ -51,10 +54,19 @@ class ParsedPaymentReceipt:
     payer_phone: str | None = None
     value_date: date | None = None
     raw_text: str = ""
+    receipt_url: str | None = None
 
     @property
     def amount_etb(self) -> float:
         return santim_to_etb(self.amount_santim)
+
+
+@dataclass(frozen=True)
+class ExternalReceiptCheckResult:
+    verified_online: bool
+    verification_source: str  # 'L2_EXTERNAL_VERIFIED' | 'L2_SMS_VERIFIED' | 'L2_PENDING_EXTERNAL'
+    amount_santim: int = 0
+    payer_name: str | None = None
 
 
 @dataclass
@@ -71,6 +83,7 @@ class DigitalVerificationResult:
     payer_name: str | None
     payer_phone: str | None
     verified_at: datetime
+    verification_source: str = "L2_SMS_VERIFIED"
 
 
 def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
@@ -89,12 +102,26 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
     payer_phone: str | None = None
     value_date: date | None = None
 
-    # Detect provider
+    # Detect provider & official receipt URLs (QR codes)
     lower = clean_text.lower()
-    if "telebirr" in lower or "ቴሌብር" in clean_text:
-        provider = "telebirr"
-    elif "cbe" in lower or "commercial bank" in lower or "ንግድ ባንክ" in clean_text:
-        provider = "cbe"
+    receipt_url: str | None = None
+    url_match = re.search(r"(https?://[^\s<>\"']+)", clean_text, re.IGNORECASE)
+    if url_match:
+        candidate_url = url_match.group(1).rstrip(".,;)")
+        parsed_url = urlparse(candidate_url)
+        host = (parsed_url.hostname or "").lower()
+        if host.endswith("ethiotelecom.et") or "telebirr" in lower:
+            provider = "telebirr"
+            receipt_url = candidate_url
+        elif host.endswith("cbe.com.et") or "cbe" in lower:
+            provider = "cbe"
+            receipt_url = candidate_url
+
+    if provider == "unknown":
+        if "telebirr" in lower or "ቴሌብር" in clean_text:
+            provider = "telebirr"
+        elif "cbe" in lower or "commercial bank" in lower or "ንግድ ባንክ" in clean_text:
+            provider = "cbe"
 
     # 1. Extract Amount
     # e.g. "ETB 450.00", "450.00 ETB", "450.00 ብር", "ብር 450.00"
@@ -118,6 +145,22 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
     )
     if ref_match:
         reference = ref_match.group(1).strip().upper()
+    elif receipt_url:
+        parsed_url = urlparse(receipt_url)
+        qs = parse_qs(parsed_url.query)
+        for key in ("id", "trx", "ref", "reference", "txnid", "transactionid"):
+            vals = qs.get(key) or qs.get(key.upper())
+            if vals and vals[0].strip():
+                reference = vals[0].strip().upper()
+                break
+        if not reference:
+            path_match = re.search(r"/receipt/([A-Za-z0-9_-]{6,36})", parsed_url.path, re.IGNORECASE)
+            if path_match:
+                reference = path_match.group(1).strip().upper()
+        if not reference:
+            token_match = re.search(r"\b((?:FT|TB)[A-Za-z0-9]{6,32})\b", receipt_url, re.IGNORECASE)
+            if token_match:
+                reference = token_match.group(1).strip().upper()
     else:
         # Check if text is just a bare reference code (e.g. "FT240101992" or "10A8BC99DE")
         bare_match = re.match(r"^[A-Za-z0-9_-]{6,32}$", clean_text)
@@ -177,7 +220,73 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
         payer_phone=payer_phone,
         value_date=value_date or datetime.now(timezone.utc).date(),
         raw_text=clean_text,
+        receipt_url=receipt_url,
     )
+
+
+_ALLOWED_EXTERNAL_RECEIPT_HOSTS = {
+    "transactioninfo.ethiotelecom.et",
+    "apps.cbe.com.et",
+}
+
+
+def verify_external_receipt_reference(
+    provider: str,
+    reference: str,
+    receipt_url: str | None = None,
+    *,
+    has_sms_amount: bool = False,
+    timeout_seconds: float = 4.0,
+) -> ExternalReceiptCheckResult:
+    """
+    Verifies a CBE or Telebirr transaction reference against official receipt portals
+    when online. Enforces strict host allowlist (SSRF guard) and falls back cleanly
+    on network/timeout errors without blocking cashier checkout.
+    """
+    fallback_source = "L2_SMS_VERIFIED" if has_sms_amount else "L2_PENDING_EXTERNAL"
+    if settings.testing:
+        return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+
+    target_url: str | None = None
+    if receipt_url:
+        parsed_url = urlparse(receipt_url)
+        host = (parsed_url.hostname or "").lower()
+        if parsed_url.scheme == "https" and host in _ALLOWED_EXTERNAL_RECEIPT_HOSTS:
+            target_url = receipt_url
+    elif provider == "telebirr":
+        target_url = f"https://transactioninfo.ethiotelecom.et/receipt/{reference}"
+    elif provider == "cbe":
+        target_url = f"https://apps.cbe.com.et:100/?id={reference}"
+
+    if not target_url:
+        return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+
+    try:
+        with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
+            resp = client.get(target_url)
+        if resp.status_code != 200 or not resp.text:
+            return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+        body = resp.text
+        if reference.upper() not in body.upper():
+            return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+
+        extracted_santim = 0
+        amt_match = re.search(r"(?:ETB|Birr|ብር)\s*([\d,]+(?:\.\d{1,2})?)", body, re.IGNORECASE)
+        if not amt_match:
+            amt_match = re.search(r"([\d,]+(?:\.\d{1,2})?)\s*(?:ETB|Birr|ብር)", body, re.IGNORECASE)
+        if amt_match:
+            try:
+                extracted_santim = santim_from_etb_string(amt_match.group(1).replace(",", ""))
+            except (ValueError, TypeError):
+                extracted_santim = 0
+
+        return ExternalReceiptCheckResult(
+            verified_online=True,
+            verification_source="L2_EXTERNAL_VERIFIED",
+            amount_santim=extracted_santim,
+        )
+    except Exception:
+        return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
 
 def verify_and_record_digital_receipt(
@@ -200,6 +309,18 @@ def verify_and_record_digital_receipt(
 
     parsed = parse_payment_receipt_text(receipt_text_or_reference)
     ref = parsed.reference
+
+    external_check = verify_external_receipt_reference(
+        parsed.provider,
+        ref,
+        parsed.receipt_url,
+        has_sms_amount=parsed.amount_santim > 0,
+    )
+    resolved_amount_santim = (
+        parsed.amount_santim
+        if parsed.amount_santim > 0
+        else (external_check.amount_santim if external_check.amount_santim > 0 else (expected_amount_santim or 0))
+    )
 
     # 1. Deduplication Check across existing PaymentLines
     existing = session.execute(
@@ -261,7 +382,7 @@ def verify_and_record_digital_receipt(
 
     # 3. Case B: Find pending unverified PaymentLine to auto-promote
     else:
-        amt_to_find = parsed.amount_santim if parsed.amount_santim > 0 else expected_amount_santim
+        amt_to_find = resolved_amount_santim
         if amt_to_find and amt_to_find > 0:
             candidate = session.execute(
                 select(PaymentLine).where(
@@ -283,7 +404,7 @@ def verify_and_record_digital_receipt(
 
         # If no unverified line matches, create a new confirmed L2 PaymentLine
         if not verified_line:
-            final_santim = parsed.amount_santim if parsed.amount_santim > 0 else (expected_amount_santim or 0)
+            final_santim = resolved_amount_santim
             if final_santim <= 0:
                 raise InvalidReceiptError("Cannot verify payment line without a valid amount.")
 
@@ -338,4 +459,5 @@ def verify_and_record_digital_receipt(
         payer_name=parsed.payer_name,
         payer_phone=parsed.payer_phone,
         verified_at=now_utc,
+        verification_source=external_check.verification_source,
     )

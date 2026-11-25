@@ -385,6 +385,21 @@ class DigitalVerifyOut(BaseModel):
     payerName: str | None = None
     payerPhone: str | None = None
     verifiedAt: str
+    verificationSource: str = "L2_SMS_VERIFIED"
+
+
+class RetailerCreateIn(BaseModel):
+    name: str
+    phone: str | None = None
+    creditLimitEtb: float | None = None
+
+
+class RetailerCreateOut(BaseModel):
+    ok: bool = True
+    id: str
+    name: str
+    phone: str | None = None
+    creditLimitEtb: float = 0.0
 
 
 class UnverifiedPaymentQueueItemOut(BaseModel):
