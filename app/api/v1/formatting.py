@@ -38,6 +38,19 @@ def etb_to_santim(amount: float | int | str) -> int:
     Raises ValueError for non-finite, non-positive, or sub-santim precision
     amounts (e.g. 0.285) instead of silently rounding money.
     """
+    santim = etb_to_santim_non_negative(amount)
+    if santim <= 0:
+        raise ValueError("Amount must be greater than zero.")
+    return santim
+
+
+def etb_to_santim_non_negative(amount: float | int | str) -> int:
+    """
+    Convert an inbound non-negative ETB amount to integer santim without float arithmetic.
+
+    Raises ValueError for non-finite, negative, or sub-santim precision
+    amounts (e.g. 0.285) instead of silently rounding money.
+    """
     try:
         dec = Decimal(str(amount))
     except InvalidOperation as exc:
@@ -48,8 +61,8 @@ def etb_to_santim(amount: float | int | str) -> int:
     if scaled != scaled.to_integral_value():
         raise ValueError("Amount must have at most two decimal places.")
     santim = int(scaled)
-    if santim <= 0:
-        raise ValueError("Amount must be greater than zero.")
+    if santim < 0:
+        raise ValueError("Amount cannot be negative.")
     return santim
 
 

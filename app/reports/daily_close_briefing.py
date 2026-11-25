@@ -19,6 +19,8 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
+from app.inventory.analytics import compute_inventory_margin_health
+from app.inventory.costing import calculate_gross_margin_percentage
 from app.kernel.daily_close import get_daily_close_preview
 from app.kernel.enums import InvoiceState, MatchState
 from app.kernel.models import Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, StockLevel
@@ -53,6 +55,11 @@ class Part1WhatHappened:
     cash_variance_etb: float
     variance_status: str  # 'BALANCED' | 'SHORT' | 'OVER' | 'PENDING_COUNT'
     sales_growth_vs_7day_avg_pct: float
+    total_cogs_etb: float = 0.0
+    gross_profit_etb: float = 0.0
+    gross_margin_pct: float = 0.0
+    total_cogs_santim: int = 0
+    gross_profit_santim: int = 0
 
 
 @dataclass
@@ -61,11 +68,14 @@ class Part2WhyItHappened:
     cash_variance_narrative: str
     credit_expansion_narrative: str
     tender_mix_narrative: str
+    gross_margin_narrative: str = ""
 
 
 @dataclass
 class Part3WhatToDoTomorrow:
     prioritized_actions: list[ActionItem]
+    margin_compression_alerts: list[dict] | None = None
+    batch_health_alerts: list[dict] | None = None
 
 
 @dataclass
@@ -133,6 +143,56 @@ def compute_daily_close_briefing(
 
     digital_total_santim = preview.expected_telebirr_santim + preview.expected_cbe_santim
 
+    # 3b. Real Daily COGS & Gross Profit (from itemized invoices on target_date)
+    target_invoices = session.execute(
+        select(Invoice.id).where(
+            Invoice.tenant_id == tenant_id,
+            Invoice.issued_date == target_date,
+            Invoice.state != InvoiceState.VOID.value,
+        )
+    ).scalars().all()
+
+    total_cogs_santim = 0
+    itemized_revenue_santim = 0
+    if target_invoices:
+        itemized_inv_ids = session.execute(
+            select(InvoiceItem.invoice_id)
+            .where(
+                InvoiceItem.tenant_id == tenant_id,
+                InvoiceItem.invoice_id.in_(target_invoices),
+            )
+            .distinct()
+        ).scalars().all()
+        if itemized_inv_ids:
+            itemized_revenue_santim = int(
+                session.execute(
+                    select(func.coalesce(func.sum(Invoice.amount_santim), 0)).where(
+                        Invoice.tenant_id == tenant_id,
+                        Invoice.id.in_(itemized_inv_ids),
+                    )
+                ).scalar_one()
+            )
+            total_cogs_santim = int(
+                session.execute(
+                    select(
+                        func.coalesce(func.sum(InvoiceItem.quantity * InvoiceItem.unit_cost_santim), 0)
+                    ).where(
+                        InvoiceItem.tenant_id == tenant_id,
+                        InvoiceItem.invoice_id.in_(itemized_inv_ids),
+                    )
+                ).scalar_one()
+            )
+
+    gross_profit_santim = (
+        itemized_revenue_santim - total_cogs_santim if itemized_revenue_santim > 0 else 0
+    )
+    gross_margin_pct = calculate_gross_margin_percentage(itemized_revenue_santim, gross_profit_santim)
+
+    # Read-only Margin & Batch Health Intelligence (compression < 10%, near-expiry, overstock)
+    margin_health = compute_inventory_margin_health(session, tenant_id)
+    margin_alerts = margin_health["margin_compression_alerts"]
+    batch_alerts = margin_health["near_expiry_alerts"] + margin_health["overstock_alerts"]
+
     what_happened = Part1WhatHappened(
         shift_date=target_date,
         gross_sales_etb=santim_to_etb(preview.gross_sales_santim),
@@ -142,18 +202,15 @@ def compute_daily_close_briefing(
         cash_variance_etb=cash_variance_etb,
         variance_status=variance_status,
         sales_growth_vs_7day_avg_pct=sales_growth_pct,
+        total_cogs_etb=santim_to_etb(total_cogs_santim),
+        gross_profit_etb=santim_to_etb(gross_profit_santim),
+        gross_margin_pct=gross_margin_pct,
+        total_cogs_santim=total_cogs_santim,
+        gross_profit_santim=gross_profit_santim,
     )
 
     # 4. Part 2: Why It Happened
     # 4a. Top Selling SKUs on target_date
-    target_invoices = session.execute(
-        select(Invoice.id).where(
-            Invoice.tenant_id == tenant_id,
-            Invoice.issued_date == target_date,
-            Invoice.state != InvoiceState.VOID.value,
-        )
-    ).scalars().all()
-
     top_skus: list[TopSKUBriefingItem] = []
     if target_invoices:
         sku_rows = session.execute(
@@ -231,17 +288,35 @@ def compute_daily_close_briefing(
     else:
         tender_narrative = "No recorded settlements or payment lines recorded for this date."
 
+    if itemized_revenue_santim > 0:
+        margin_narrative = (
+            f"Realized Gross Profit: {santim_to_etb(gross_profit_santim):.2f} ETB "
+            f"({gross_margin_pct}% margin on {santim_to_etb(itemized_revenue_santim):.2f} ETB revenue "
+            f"and {santim_to_etb(total_cogs_santim):.2f} ETB COGS)."
+        )
+        if margin_alerts:
+            margin_narrative += (
+                f" Margin compression alert on {len(margin_alerts)} active SKU(s) (<10% margin)."
+            )
+    else:
+        margin_narrative = "No itemized POS sales with COGS recorded for this shift date."
+        if margin_alerts:
+            margin_narrative += (
+                f" Notice: {len(margin_alerts)} SKU(s) currently have compressed retail margins (<10%)."
+            )
+
     why_it_happened = Part2WhyItHappened(
         top_revenue_skus=top_skus,
         cash_variance_narrative=cash_narrative,
         credit_expansion_narrative=credit_narrative,
         tender_mix_narrative=tender_narrative,
+        gross_margin_narrative=margin_narrative,
     )
 
     # 5. Part 3: What To Do Tomorrow (Prioritized Actions)
     actions: list[ActionItem] = []
 
-    # Priority 1: Stock Replenishment for depleted/low items
+    # Priority 1: Stock Replenishment / Margin Compression / Batch Health
     low_stock_rows = session.execute(
         select(
             Product,
@@ -276,13 +351,35 @@ def compute_daily_close_briefing(
                 urgency=urgency,
             )
         )
+    elif margin_alerts:
+        top_m = margin_alerts[0]
+        actions.append(
+            ActionItem(
+                priority=1,
+                category="INVENTORY",
+                title=f"Margin Compression Alert: {top_m['name']} ({top_m['margin_pct']}%)",
+                description=top_m["recommended_action"],
+                urgency="HIGH" if top_m["severity"] in ("CRITICAL", "HIGH") else "MEDIUM",
+            )
+        )
+    elif batch_alerts:
+        top_b = batch_alerts[0]
+        actions.append(
+            ActionItem(
+                priority=1,
+                category="INVENTORY",
+                title=f"Batch Alert ({top_b['alert_type']}): {top_b['name']}",
+                description=top_b["recommended_action"],
+                urgency=top_b["urgency"],
+            )
+        )
     else:
         actions.append(
             ActionItem(
                 priority=1,
                 category="INVENTORY",
                 title="Inventory Status Healthy",
-                description="All active product stock levels are above safety minimums for tomorrow's opening.",
+                description="All active product stock levels, unit margins, and batch dates are healthy.",
                 urgency="INFO",
             )
         )
@@ -366,7 +463,11 @@ def compute_daily_close_briefing(
             )
         )
 
-    what_to_do_tomorrow = Part3WhatToDoTomorrow(prioritized_actions=actions)
+    what_to_do_tomorrow = Part3WhatToDoTomorrow(
+        prioritized_actions=actions,
+        margin_compression_alerts=margin_alerts,
+        batch_health_alerts=batch_alerts,
+    )
 
     return DailyCloseBriefingReport(
         tenant_id=tenant_id,

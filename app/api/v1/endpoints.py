@@ -19,17 +19,19 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1 import review
 from app.api.v1.deps import ApiPrincipal, api_auth, api_owner, no_store, try_authenticate
-from app.api.v1.formatting import etb_to_santim, format_timestamp, santim_to_etb
+from app.api.v1.formatting import etb_to_santim, etb_to_santim_non_negative, format_timestamp, santim_to_etb
 from app.api.v1.queries import build_dashboard, build_shop_list, compute_retailer_balance
 from app.api.v1.schemas import (
     ApproveIn,
     BalanceOut,
+    BatchHealthAlertOut,
     CreditInsightsOut,
     DailyBriefingActionItemOut,
     DailyBriefingOut,
@@ -41,9 +43,17 @@ from app.api.v1.schemas import (
     DailyCloseResultOut,
     DailyCloseSubmitIn,
     DashboardOut,
+    DigitalLeakageAuditOut,
+    DigitalVerifyIn,
+    DigitalVerifyOut,
     DisputeIn,
     InvoiceAllocationOut,
+    MarginCompressionAlertOut,
+    MarginHealthOut,
     OkOut,
+    POSCatalogCustomerItem,
+    POSCatalogProductItem,
+    POSCatalogSyncOut,
     POSCheckoutIn,
     POSCheckoutOut,
     POSProductLookupOut,
@@ -52,22 +62,23 @@ from app.api.v1.schemas import (
     POSTenderShareOut,
     POSTenderSummaryOut,
     POSTopSKUOut,
+    ReceiveBatchIn,
+    ReceiveBatchLineOut,
+    ReceiveBatchOut,
+    RecentCostChangeOut,
     RepaymentIn,
     RepaymentOut,
     ReviewItemOut,
     SaleIn,
     ShopOut,
-    DigitalVerifyIn,
-    DigitalVerifyOut,
+    SupplierCreateRequestIn,
+    SupplierOut,
+    SuppliersListOut,
     UnverifiedPaymentQueueItemOut,
-    DigitalLeakageAuditOut,
-    POSCatalogCustomerItem,
-    POSCatalogProductItem,
-    POSCatalogSyncOut,
 )
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
-from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel
+from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier
 from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
 from app.kernel.retailer_confirmation import (
@@ -93,8 +104,25 @@ from app.kernel.pos import (
     POSValidationError,
     execute_pos_checkout,
 )
-from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
-from app.inventory.service import get_product_by_barcode, get_product_by_sku, get_total_stock_on_hand
+from app.inventory.analytics import compute_inventory_margin_health
+from app.inventory.exceptions import (
+    InsufficientStockError,
+    ProductNotFoundError,
+    PurchaseOrderNotFoundError,
+    SupplierNotFoundError,
+    WarehouseNotFoundError,
+)
+from app.inventory.service import (
+    ReceiveBatchItemInput,
+    assert_stock_modify_role,
+    create_supplier,
+    get_product_by_barcode,
+    get_product_by_sku,
+    get_supplier_payables_map,
+    get_total_stock_on_hand,
+    list_suppliers,
+    receive_stock_batch,
+)
 from app.reports.credit_insights import compute_credit_insights
 from app.reports.pos_shift_intelligence import compute_pos_shift_intelligence
 from app.reports.daily_close_briefing import compute_daily_close_briefing
@@ -911,6 +939,42 @@ def submit_daily_close_endpoint(
     )
 
 
+def _map_margin_alert(a: dict) -> MarginCompressionAlertOut:
+    return MarginCompressionAlertOut(
+        productId=a["product_id"],
+        sku=a["sku"],
+        name=a["name"],
+        sellingPriceEtb=santim_to_etb(a["selling_price_santim"]),
+        sellingPriceSantim=a["selling_price_santim"],
+        costPriceEtb=santim_to_etb(a["cost_price_santim"]),
+        costPriceSantim=a["cost_price_santim"],
+        previousCostSantim=a.get("previous_cost_santim", 0),
+        newCostSantim=a.get("new_cost_santim", a["cost_price_santim"]),
+        marginPct=a["margin_pct"],
+        severity=a["severity"],
+        recommendedSellingPriceEtb=santim_to_etb(a["recommended_selling_price_santim"]),
+        recommendedSellingPriceSantim=a["recommended_selling_price_santim"],
+        recommendedAction=a["recommended_action"],
+    )
+
+
+def _map_batch_alert(b: dict) -> BatchHealthAlertOut:
+    return BatchHealthAlertOut(
+        alertType=b["alert_type"],
+        productId=b["product_id"],
+        sku=b["sku"],
+        name=b["name"],
+        batchNumber=b.get("batch_number"),
+        expiryDate=b.get("expiry_date"),
+        daysRemaining=b.get("days_remaining"),
+        quantity=b["quantity"],
+        atRiskValueEtb=santim_to_etb(b["at_risk_value_santim"]),
+        atRiskValueSantim=b["at_risk_value_santim"],
+        urgency=b["urgency"],
+        recommendedAction=b["recommended_action"],
+    )
+
+
 @router.get("/daily-close/briefing", response_model=DailyBriefingOut)
 def get_daily_close_briefing_endpoint(
     shift_date: str | None = None,
@@ -919,9 +983,9 @@ def get_daily_close_briefing_endpoint(
 ):
     """
     Read-only AI Business Intelligence Briefing for Daily Close:
-    - Part 1: What Happened Today (financial totals, drawer status, variance vs 7-day avg)
-    - Part 2: Why It Happened (top revenue SKUs, variance root causes, credit dynamics)
-    - Part 3: What To Do Tomorrow (prioritized actionable recommendations)
+    - Part 1: What Happened Today (financial totals, real COGS & gross margin, variance vs 7-day avg)
+    - Part 2: Why It Happened (top revenue SKUs, variance root causes, credit dynamics, margin notes)
+    - Part 3: What To Do Tomorrow (prioritized actions, margin compression & batch/overstock alerts)
     """
     tenant = principal.tenant
     set_tenant(session, tenant.id)
@@ -946,6 +1010,11 @@ def get_daily_close_briefing_endpoint(
             cashVarianceEtb=briefing.what_happened.cash_variance_etb,
             varianceStatus=briefing.what_happened.variance_status,
             salesGrowthVs7dayAvgPct=briefing.what_happened.sales_growth_vs_7day_avg_pct,
+            totalCogsEtb=briefing.what_happened.total_cogs_etb,
+            grossProfitEtb=briefing.what_happened.gross_profit_etb,
+            grossMarginPct=briefing.what_happened.gross_margin_pct,
+            totalCogsSantim=briefing.what_happened.total_cogs_santim,
+            grossProfitSantim=briefing.what_happened.gross_profit_santim,
         ),
         whyItHappened=DailyBriefingWhyItHappenedOut(
             topRevenueSkus=[
@@ -960,6 +1029,7 @@ def get_daily_close_briefing_endpoint(
             cashVarianceNarrative=briefing.why_it_happened.cash_variance_narrative,
             creditExpansionNarrative=briefing.why_it_happened.credit_expansion_narrative,
             tenderMixNarrative=briefing.why_it_happened.tender_mix_narrative,
+            grossMarginNarrative=briefing.why_it_happened.gross_margin_narrative,
         ),
         whatToDoTomorrow=DailyBriefingWhatToDoTomorrowOut(
             prioritizedActions=[
@@ -971,7 +1041,15 @@ def get_daily_close_briefing_endpoint(
                     urgency=a.urgency,
                 )
                 for a in briefing.what_to_do_tomorrow.prioritized_actions
-            ]
+            ],
+            marginCompressionAlerts=[
+                _map_margin_alert(a)
+                for a in (briefing.what_to_do_tomorrow.margin_compression_alerts or [])
+            ],
+            batchHealthAlerts=[
+                _map_batch_alert(b)
+                for b in (briefing.what_to_do_tomorrow.batch_health_alerts or [])
+            ],
         ),
     )
 
@@ -1110,6 +1188,289 @@ def get_digital_leakage_audit_endpoint(
                 createdAt=item.created_at.isoformat(),
             )
             for item in audit.unverified_lines
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# J. Stock Receiving, Supplier Management & Margin Health BI (Module 006)
+# ---------------------------------------------------------------------------
+@router.get("/inventory/suppliers", response_model=SuppliersListOut)
+def get_inventory_suppliers_endpoint(
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Returns active tenant suppliers and tracked credit payables."""
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    suppliers = list_suppliers(session, tenant.id)
+    payables = get_supplier_payables_map(session, tenant.id)
+
+    return SuppliersListOut(
+        suppliers=[
+            SupplierOut(
+                id=str(s.id),
+                name=s.name,
+                phone=s.phone,
+                tin_number=s.tin_number,
+                lead_time_days=s.lead_time_days,
+                payment_terms_days=s.payment_terms_days,
+                outstanding_payable_santim=payables.get(str(s.id), 0),
+                outstanding_payable_etb=santim_to_etb(payables.get(str(s.id), 0)),
+            )
+            for s in suppliers
+        ]
+    )
+
+
+@router.post("/inventory/suppliers", response_model=SupplierOut, status_code=status.HTTP_201_CREATED)
+def create_inventory_supplier_endpoint(
+    body: SupplierCreateRequestIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Creates a supplier for stock receiving. Forbidden for Cashiers (403)."""
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    try:
+        assert_stock_modify_role(user.role)
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+
+    clean_name = body.name.strip()
+    existing = session.execute(
+        select(Supplier).where(
+            Supplier.tenant_id == tenant.id,
+            Supplier.name == clean_name,
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Supplier '{clean_name}' already exists.")
+
+    try:
+        with session.begin_nested():
+            sup = create_supplier(
+                session,
+                tenant_id=tenant.id,
+                name=clean_name,
+                phone=body.phone,
+                tin_number=body.tin_number,
+                lead_time_days=body.lead_time_days,
+                payment_terms_days=body.payment_terms_days,
+            )
+        session.commit()
+    except IntegrityError:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Supplier '{clean_name}' already exists.")
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return SupplierOut(
+        id=str(sup.id),
+        name=sup.name,
+        phone=sup.phone,
+        tin_number=sup.tin_number,
+        lead_time_days=sup.lead_time_days,
+        payment_terms_days=sup.payment_terms_days,
+        outstanding_payable_santim=0,
+        outstanding_payable_etb=0.0,
+    )
+
+
+@router.post("/inventory/receive-batch", response_model=ReceiveBatchOut)
+def receive_stock_batch_endpoint(
+    body: ReceiveBatchIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Atomic multi-line supplier stock delivery receiving:
+    - RBAC: Storekeepers, Managers, Warehouse Managers, Owners allowed; Cashiers 403 Forbidden.
+    - Enforces integer santim unit costs (Decimal conversion when ETB is passed).
+    - Idempotent via client UUID idempotencyKey.
+    - Increments stock levels, logs StockMovement(receipt), updates WAC/unit cost,
+      tracks batch/expiry, creates/updates PurchaseOrder when supplier given, and appends
+      inventory.stock_received event.
+    """
+    tenant, user = principal.tenant, principal.user
+    set_tenant(session, tenant.id)
+
+    wh_id = _parse_uuid(body.warehouseId, "warehouseId") if body.warehouseId else None
+    sup_id = _parse_uuid(body.supplierId, "supplierId") if body.supplierId else None
+    po_id = _parse_uuid(body.purchaseOrderId, "purchaseOrderId") if body.purchaseOrderId else None
+
+    line_inputs: list[ReceiveBatchItemInput] = []
+    for it in body.items:
+        prod_id = _parse_uuid(it.productId, "productId")
+        if it.unitCostSantim is not None:
+            unit_cost_santim = int(it.unitCostSantim)
+        elif it.unitCostEtb is not None:
+            try:
+                unit_cost_santim = etb_to_santim_non_negative(it.unitCostEtb)
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        else:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Each item must supply unitCostSantim or unitCostEtb.",
+            )
+
+        exp_date = None
+        if it.expiryDate and it.expiryDate.strip():
+            try:
+                exp_date = datetime.strptime(it.expiryDate.strip(), "%Y-%m-%d").date()
+            except ValueError:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid expiryDate '{it.expiryDate}'. Expected YYYY-MM-DD.",
+                )
+
+        line_inputs.append(
+            ReceiveBatchItemInput(
+                product_id=prod_id,
+                quantity=it.quantity,
+                unit_cost_santim=unit_cost_santim,
+                batch_number=it.batchNumber,
+                expiry_date=exp_date,
+            )
+        )
+
+    user_role_str = str(user.role.value if hasattr(user.role, "value") else user.role)
+
+    try:
+        result = receive_stock_batch(
+            session,
+            tenant_id=tenant.id,
+            actor_id=user.id,
+            user_role=user_role_str,
+            idempotency_key=body.idempotencyKey,
+            items=line_inputs,
+            warehouse_id=wh_id,
+            supplier_id=sup_id,
+            purchase_order_id=po_id,
+            payment_status=body.paymentStatus,
+            payment_reference=body.paymentReference,
+            supplier_invoice_number=body.supplierInvoiceNumber,
+            costing_method=body.costingMethod,
+            notes=body.notes,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except (ProductNotFoundError, WarehouseNotFoundError, SupplierNotFoundError, PurchaseOrderNotFoundError) as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    session.commit()
+
+    return ReceiveBatchOut(
+        ok=True,
+        receiptId=str(result.receipt_id),
+        purchaseOrderId=str(result.purchase_order_id) if result.purchase_order_id else None,
+        warehouseId=str(result.warehouse_id),
+        supplierId=str(result.supplier_id) if result.supplier_id else None,
+        paymentStatus=result.payment_status,
+        evidenceLevel=result.evidence_level,
+        paymentReference=result.payment_reference,
+        totalCostSantim=result.total_cost_santim,
+        totalCostEtb=santim_to_etb(result.total_cost_santim),
+        supplierPayableSantim=result.supplier_payable_santim,
+        supplierPayableEtb=santim_to_etb(result.supplier_payable_santim),
+        itemsCount=result.items_count,
+        items=[
+            ReceiveBatchLineOut(
+                productId=str(r.product_id),
+                sku=r.sku,
+                name=r.name,
+                quantity=r.quantity,
+                unitCostSantim=r.unit_cost_santim,
+                unitCostEtb=santim_to_etb(r.unit_cost_santim),
+                previousCostSantim=r.previous_cost_santim,
+                newCostSantim=r.new_cost_santim,
+                newOnHand=r.new_on_hand,
+                batchNumber=r.batch_number,
+                expiryDate=r.expiry_date,
+                movementId=str(r.movement_id),
+                marginPctAfter=r.margin_pct_after,
+                marginCompressed=r.margin_compressed,
+            )
+            for r in result.items
+        ],
+        marginAlertsTriggered=[
+            MarginCompressionAlertOut(
+                productId=str(a.product_id),
+                sku=a.sku,
+                name=a.name,
+                sellingPriceEtb=santim_to_etb(a.selling_price_santim),
+                sellingPriceSantim=a.selling_price_santim,
+                costPriceEtb=santim_to_etb(a.new_cost_santim),
+                costPriceSantim=a.new_cost_santim,
+                previousCostSantim=a.previous_cost_santim,
+                newCostSantim=a.new_cost_santim,
+                marginPct=a.margin_pct,
+                severity=a.severity,
+                recommendedSellingPriceEtb=santim_to_etb(a.recommended_selling_price_santim),
+                recommendedSellingPriceSantim=a.recommended_selling_price_santim,
+                recommendedAction=a.recommended_action,
+            )
+            for a in result.margin_alerts_triggered
+        ],
+        isIdempotentReplay=result.is_idempotent_replay,
+        receivedAt=result.received_at.isoformat(),
+    )
+
+
+@router.get("/inventory/margin-health", response_model=MarginHealthOut)
+def get_inventory_margin_health_endpoint(
+    days: int = Query(30, ge=1, le=365),
+    expiry_days: int = Query(30, ge=1, le=365),
+    margin_threshold_pct: float = Query(10.0, ge=0.0, le=90.0),
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Strictly read-only Business Intelligence report:
+    - Real period COGS, gross profit (revenue - COGS), and gross margin %.
+    - Margin Compression Alerts (< 10% retail margin) with repricing guidance.
+    - Near-Expiry & Overstocked batch alerts with promotional/bundle actions.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    report = compute_inventory_margin_health(
+        session,
+        tenant.id,
+        days=days,
+        expiry_days=expiry_days,
+        margin_threshold_pct=margin_threshold_pct,
+    )
+
+    return MarginHealthOut(
+        periodDays=report["period_days"],
+        periodRevenueSantim=report["period_revenue_santim"],
+        periodRevenueEtb=santim_to_etb(report["period_revenue_santim"]),
+        periodCogsSantim=report["period_cogs_santim"],
+        periodCogsEtb=santim_to_etb(report["period_cogs_santim"]),
+        periodGrossProfitSantim=report["period_gross_profit_santim"],
+        periodGrossProfitEtb=santim_to_etb(report["period_gross_profit_santim"]),
+        periodGrossMarginPercentage=report["period_gross_margin_percentage"],
+        totalStockValueCostSantim=report["total_stock_value_cost_santim"],
+        totalStockValueRetailSantim=report["total_stock_value_retail_santim"],
+        marginCompressionAlerts=[_map_margin_alert(a) for a in report["margin_compression_alerts"]],
+        nearExpiryAlerts=[_map_batch_alert(b) for b in report["near_expiry_alerts"]],
+        overstockAlerts=[_map_batch_alert(b) for b in report["overstock_alerts"]],
+        recentCostChanges=[
+            RecentCostChangeOut(
+                productId=c["product_id"],
+                sku=c["sku"],
+                name=c["name"],
+                previousCostSantim=c["previous_cost_santim"],
+                newCostSantim=c["new_cost_santim"],
+                deltaSantim=c["delta_santim"],
+                receivedAt=c["received_at"],
+            )
+            for c in report["recent_cost_changes"]
         ],
     )
 

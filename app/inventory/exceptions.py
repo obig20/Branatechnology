@@ -56,3 +56,15 @@ class StockAdjustmentForbiddenError(InventoryError):
     """Raised when an adjustment or write-off violates business rules (e.g. missing reason)."""
     def __init__(self, message: str = "Stock adjustment requires a valid justification reason."):
         super().__init__(message)
+
+
+class SupplierNotFoundError(InventoryError):
+    """Raised when a specified supplier is not found or inactive."""
+    def __init__(self, message: str = "Supplier not found or inactive."):
+        super().__init__(message)
+
+
+class PurchaseOrderNotFoundError(InventoryError):
+    """Raised when a specified purchase order is not found."""
+    def __init__(self, message: str = "Purchase order not found."):
+        super().__init__(message)

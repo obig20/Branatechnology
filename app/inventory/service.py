@@ -8,7 +8,9 @@ Row-Level Security, and append-only audit tracking.
 
 from __future__ import annotations
 
+import math
 import uuid
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -16,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.inventory.costing import (
+    calculate_gross_margin_percentage,
     calculate_gross_profit,
     calculate_inventory_valuation,
     calculate_moving_average_cost,
@@ -27,12 +30,15 @@ from app.inventory.exceptions import (
     InsufficientStockError,
     InvalidUOMError,
     ProductNotFoundError,
+    PurchaseOrderNotFoundError,
     StockAdjustmentForbiddenError,
+    SupplierNotFoundError,
     WarehouseNotFoundError,
 )
-from app.kernel.enums import InvoiceState, PurchaseOrderStatus, StockMovementType
+from app.kernel.enums import EvidenceLevel, InvoiceState, PurchaseOrderStatus, StockMovementType
 from app.kernel.events import append_event
 from app.kernel.models import (
+    Event,
     Invoice,
     InvoiceItem,
     Product,
@@ -46,6 +52,24 @@ from app.kernel.models import (
     Supplier,
     Warehouse,
 )
+from app.kernel.tenant import set_tenant
+
+STOCK_RECEIVE_ALLOWED_ROLES: frozenset[str] = frozenset(
+    {"owner", "manager", "admin", "warehouse_manager", "storekeeper"}
+)
+SUPPLIER_PAYMENT_STATUSES: frozenset[str] = frozenset(
+    {"paid_cash", "paid_transfer", "supplier_credit"}
+)
+MARGIN_COMPRESSION_THRESHOLD_PCT = 10.0
+
+
+def assert_stock_modify_role(user_role: str | None) -> None:
+    """Enforces RBAC: only Owners, Managers, Warehouse Managers, and Storekeepers may modify inventory."""
+    clean_role = (user_role or "").strip().lower()
+    if clean_role not in STOCK_RECEIVE_ALLOWED_ROLES:
+        raise PermissionError(
+            "Insufficient permissions: Cashiers cannot receive stock or modify unit costs."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -506,10 +530,14 @@ def receive_stock(
         for_update=True,
     )
 
-    # 3. Handle batch tracking
+    # 3. Handle batch tracking (create batch if batch_number, expiry_date, or batch-tracked flag is set)
     batch: ProductBatch | None = None
-    if batch_number or product.is_batch_tracked:
-        b_num = (batch_number or f"BATCH-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}").strip().upper()
+    if batch_number or expiry_date is not None or product.is_batch_tracked:
+        b_num = (
+            batch_number.strip().upper()
+            if batch_number and batch_number.strip()
+            else f"BATCH-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+        )
         batch = session.execute(
             select(ProductBatch).where(
                 ProductBatch.tenant_id == tenant_id,
@@ -533,7 +561,10 @@ def receive_stock(
             session.flush()
         else:
             batch.remaining_quantity += quantity
+            batch.initial_quantity += quantity
             batch.unit_cost_santim = unit_cost_santim
+            if expiry_date is not None and batch.expiry_date is None:
+                batch.expiry_date = expiry_date
 
     # 4. Calculate Moving Weighted Average Cost (WAC) across all tenant inventory
     current_total_stock = get_total_stock_on_hand(session, tenant_id, product_id)
@@ -1305,3 +1336,506 @@ def receive_purchase_order_items(
         actor_id=actor_id,
     )
     return po
+
+
+# ---------------------------------------------------------------------------
+# Module 006: Atomic Multi-Line Stock Receiving & Supplier Payables
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ReceiveBatchItemInput:
+    product_id: uuid.UUID
+    quantity: int
+    unit_cost_santim: int
+    batch_number: str | None = None
+    expiry_date: date | None = None
+
+
+@dataclass
+class MarginCompressionWarning:
+    product_id: uuid.UUID
+    sku: str
+    name: str
+    selling_price_santim: int
+    previous_cost_santim: int
+    new_cost_santim: int
+    margin_pct: float
+    severity: str  # 'CRITICAL' | 'HIGH' | 'WARNING'
+    recommended_selling_price_santim: int
+    recommended_action: str
+
+
+@dataclass
+class ReceiveBatchLineResult:
+    product_id: uuid.UUID
+    sku: str
+    name: str
+    quantity: int
+    unit_cost_santim: int
+    previous_cost_santim: int
+    new_cost_santim: int
+    new_on_hand: int
+    batch_number: str | None
+    expiry_date: str | None
+    movement_id: uuid.UUID
+    margin_pct_after: float
+    margin_compressed: bool
+
+
+@dataclass
+class StockBatchReceiveResult:
+    receipt_id: uuid.UUID
+    tenant_id: uuid.UUID
+    warehouse_id: uuid.UUID
+    supplier_id: uuid.UUID | None
+    purchase_order_id: uuid.UUID | None
+    payment_status: str
+    evidence_level: str | None
+    payment_reference: str | None
+    total_cost_santim: int
+    supplier_payable_santim: int
+    items_count: int
+    items: list[ReceiveBatchLineResult]
+    margin_alerts_triggered: list[MarginCompressionWarning]
+    received_at: datetime
+    is_idempotent_replay: bool = False
+
+
+def _recommended_price_for_margin(cost_santim: int, target_margin: float = 0.15) -> int:
+    """Compute minimum integer santim selling price needed to restore healthy margin."""
+    if cost_santim <= 0:
+        return 0
+    return int(math.ceil(cost_santim / (1.0 - target_margin)))
+
+
+def _build_replay_batch_result(ev: Event) -> StockBatchReceiveResult:
+    p = ev.payload or {}
+    lines = [
+        ReceiveBatchLineResult(
+            product_id=uuid.UUID(it["product_id"]),
+            sku=it["sku"],
+            name=it["name"],
+            quantity=int(it["quantity"]),
+            unit_cost_santim=int(it["unit_cost_santim"]),
+            previous_cost_santim=int(it["previous_cost_santim"]),
+            new_cost_santim=int(it["new_cost_santim"]),
+            new_on_hand=int(it["new_on_hand"]),
+            batch_number=it.get("batch_number"),
+            expiry_date=it.get("expiry_date"),
+            movement_id=uuid.UUID(it["movement_id"]),
+            margin_pct_after=float(it["margin_pct_after"]),
+            margin_compressed=bool(it["margin_compressed"]),
+        )
+        for it in p.get("items", [])
+    ]
+    alerts = [
+        MarginCompressionWarning(
+            product_id=uuid.UUID(a["product_id"]),
+            sku=a["sku"],
+            name=a["name"],
+            selling_price_santim=int(a["selling_price_santim"]),
+            previous_cost_santim=int(a["previous_cost_santim"]),
+            new_cost_santim=int(a["new_cost_santim"]),
+            margin_pct=float(a["margin_pct"]),
+            severity=a["severity"],
+            recommended_selling_price_santim=int(a["recommended_selling_price_santim"]),
+            recommended_action=a["recommended_action"],
+        )
+        for a in p.get("margin_alerts_triggered", [])
+    ]
+    return StockBatchReceiveResult(
+        receipt_id=uuid.UUID(p["receipt_id"]),
+        tenant_id=ev.tenant_id,
+        warehouse_id=uuid.UUID(p["warehouse_id"]),
+        supplier_id=uuid.UUID(p["supplier_id"]) if p.get("supplier_id") else None,
+        purchase_order_id=uuid.UUID(p["purchase_order_id"]) if p.get("purchase_order_id") else None,
+        payment_status=p["payment_status"],
+        evidence_level=ev.evidence_level,
+        payment_reference=p.get("payment_reference"),
+        total_cost_santim=int(p["total_cost_santim"]),
+        supplier_payable_santim=int(p.get("supplier_payable_santim", 0)),
+        items_count=len(lines),
+        items=lines,
+        margin_alerts_triggered=alerts,
+        received_at=ev.created_at,
+        is_idempotent_replay=True,
+    )
+
+
+def receive_stock_batch(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    user_role: str,
+    idempotency_key: str,
+    items: list[ReceiveBatchItemInput],
+    warehouse_id: uuid.UUID | None = None,
+    supplier_id: uuid.UUID | None = None,
+    purchase_order_id: uuid.UUID | None = None,
+    payment_status: str = "paid_cash",
+    payment_reference: str | None = None,
+    supplier_invoice_number: str | None = None,
+    costing_method: str = "wac",
+    notes: str | None = None,
+) -> StockBatchReceiveResult:
+    """
+    Atomically receives a multi-line supplier stock delivery:
+    - Enforces RBAC (Owners, Managers, Warehouse Managers, Storekeepers allowed; Cashiers 403).
+    - Enforces PostgreSQL tenant RLS via set_tenant.
+    - Deduplicates offline replays via client UUID idempotency_key on events.
+    - Updates StockLevel, creates ProductBatch (if batch/expiry given), updates Product.cost_price_santim
+      in integer santim, creates PurchaseOrder ledger when supplier is specified, and emits
+      append-only inventory.stock_received event.
+    """
+    assert_stock_modify_role(user_role)
+    set_tenant(session, tenant_id)
+
+    clean_idemp = idempotency_key.strip()
+    if not clean_idemp:
+        raise ValueError("Idempotency key is required.")
+    if not items:
+        raise ValueError("At least one stock receiving line item is required.")
+
+    clean_payment_status = payment_status.strip().lower()
+    if clean_payment_status not in SUPPLIER_PAYMENT_STATUSES:
+        raise ValueError(
+            f"Unsupported supplier payment status '{payment_status}'. "
+            f"Allowed: {sorted(SUPPLIER_PAYMENT_STATUSES)}."
+        )
+
+    clean_ref = payment_reference.strip() if payment_reference else None
+    if clean_payment_status == "paid_transfer" and not clean_ref:
+        raise ValueError("Digital payment reference (L2) is required when paymentStatus is 'paid_transfer'.")
+
+    clean_costing = costing_method.strip().lower()
+    if clean_costing not in ("wac", "latest"):
+        raise ValueError("Costing method must be 'wac' or 'latest'.")
+
+    # 1. Idempotency deduplication check via append-only events
+    existing_events = session.execute(
+        select(Event)
+        .where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "inventory.stock_received",
+        )
+        .order_by(Event.created_at.desc())
+    ).scalars().all()
+    for ev in existing_events:
+        if (ev.payload or {}).get("idempotency_key") == clean_idemp:
+            return _build_replay_batch_result(ev)
+
+    # 2. Resolve and verify warehouse belongs to this tenant
+    warehouse: Warehouse | None = None
+    if warehouse_id:
+        warehouse = get_warehouse(session, tenant_id, warehouse_id)
+        if not warehouse:
+            raise WarehouseNotFoundError(f"Warehouse {warehouse_id} not found.")
+    else:
+        warehouse = get_primary_warehouse(session, tenant_id)
+        if not warehouse:
+            raise WarehouseNotFoundError("No active warehouse found for receiving stock.")
+
+    # 3. Verify supplier (if provided) belongs to this tenant
+    supplier: Supplier | None = None
+    if supplier_id:
+        supplier = session.execute(
+            select(Supplier).where(
+                Supplier.tenant_id == tenant_id,
+                Supplier.id == supplier_id,
+                Supplier.is_active.is_(True),
+            )
+        ).scalar_one_or_none()
+        if not supplier:
+            raise SupplierNotFoundError(f"Supplier {supplier_id} not found.")
+
+    # 4. Verify purchase order (if provided) belongs to this tenant
+    po: PurchaseOrder | None = None
+    if purchase_order_id:
+        po = session.execute(
+            select(PurchaseOrder)
+            .where(
+                PurchaseOrder.tenant_id == tenant_id,
+                PurchaseOrder.id == purchase_order_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if not po:
+            raise PurchaseOrderNotFoundError(f"Purchase order {purchase_order_id} not found.")
+        if not supplier_id:
+            supplier_id = po.supplier_id
+            supplier = session.execute(
+                select(Supplier).where(Supplier.tenant_id == tenant_id, Supplier.id == po.supplier_id)
+            ).scalar_one_or_none()
+
+    # 5. Pre-validate all line items atomically before mutating anything
+    prevalidated_products: dict[uuid.UUID, Product] = {}
+    total_cost_santim = 0
+    for it in items:
+        if it.quantity <= 0:
+            raise ValueError(f"Receipt quantity must be strictly positive. Got {it.quantity}.")
+        if it.unit_cost_santim < 0:
+            raise ValueError("Unit cost cannot be negative.")
+        prod = prevalidated_products.get(it.product_id) or get_product(session, tenant_id, it.product_id)
+        if not prod:
+            raise ProductNotFoundError(f"Product {it.product_id} not found.")
+        prevalidated_products[it.product_id] = prod
+        total_cost_santim += it.quantity * it.unit_cost_santim
+
+    now_utc = datetime.now(timezone.utc)
+    receipt_id = uuid.uuid4()
+
+    # 6. Create or update PurchaseOrder record when supplier_id is present
+    if po is None and supplier is not None:
+        order_num = f"RCV-{now_utc.date():%y%m%d}-{uuid.uuid4().hex[:6].upper()}"
+        po = PurchaseOrder(
+            tenant_id=tenant_id,
+            supplier_id=supplier.id,
+            warehouse_id=warehouse.id,
+            order_number=order_num,
+            status=PurchaseOrderStatus.RECEIVED.value,
+            order_date=now_utc.date(),
+            expected_delivery_date=now_utc.date(),
+            total_amount_santim=total_cost_santim,
+            notes=(
+                f"Payment: {clean_payment_status}"
+                + (f" Ref: {clean_ref}" if clean_ref else "")
+                + (f" Inv: {supplier_invoice_number}" if supplier_invoice_number else "")
+                + (f" — {notes}" if notes else "")
+            ),
+            created_by=actor_id,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        session.add(po)
+        session.flush()
+        for it in items:
+            session.add(
+                PurchaseOrderItem(
+                    tenant_id=tenant_id,
+                    purchase_order_id=po.id,
+                    product_id=it.product_id,
+                    quantity_ordered=it.quantity,
+                    quantity_received=it.quantity,
+                    unit_cost_santim=it.unit_cost_santim,
+                    subtotal_santim=it.quantity * it.unit_cost_santim,
+                )
+            )
+        session.flush()
+    elif po is not None:
+        po_items = session.execute(
+            select(PurchaseOrderItem).where(
+                PurchaseOrderItem.tenant_id == tenant_id,
+                PurchaseOrderItem.purchase_order_id == po.id,
+            )
+        ).scalars().all()
+        by_prod = {item.product_id: item for item in po_items}
+        for it in items:
+            if it.product_id in by_prod:
+                by_prod[it.product_id].quantity_received += it.quantity
+            else:
+                new_pi = PurchaseOrderItem(
+                    tenant_id=tenant_id,
+                    purchase_order_id=po.id,
+                    product_id=it.product_id,
+                    quantity_ordered=it.quantity,
+                    quantity_received=it.quantity,
+                    unit_cost_santim=it.unit_cost_santim,
+                    subtotal_santim=it.quantity * it.unit_cost_santim,
+                )
+                session.add(new_pi)
+                po_items.append(new_pi)
+        all_rec = all(pi.quantity_received >= pi.quantity_ordered for pi in po_items)
+        po.status = (
+            PurchaseOrderStatus.RECEIVED.value if all_rec else PurchaseOrderStatus.PARTIALLY_RECEIVED.value
+        )
+        po.updated_at = now_utc
+        session.flush()
+
+    # 7. Process each line via receive_stock (locks product + stock_level, updates batch + WAC)
+    line_results: list[ReceiveBatchLineResult] = []
+    margin_alerts: list[MarginCompressionWarning] = []
+    reason_text = notes.strip() if notes and notes.strip() else f"Batch delivery ({clean_payment_status})"
+    if supplier_invoice_number:
+        reason_text = f"{reason_text} [Supplier Inv: {supplier_invoice_number.strip()}]"
+
+    for it in items:
+        prod = prevalidated_products[it.product_id]
+        prev_cost = prod.cost_price_santim
+
+        mov = receive_stock(
+            session,
+            tenant_id=tenant_id,
+            product_id=it.product_id,
+            warehouse_id=warehouse.id,
+            quantity=it.quantity,
+            unit_cost_santim=it.unit_cost_santim,
+            batch_number=it.batch_number,
+            expiry_date=it.expiry_date,
+            supplier_id=supplier.id if supplier else None,
+            reference_id=clean_idemp[:64],
+            actor_id=actor_id,
+            reason=reason_text,
+        )
+
+        if clean_costing == "latest":
+            prod.cost_price_santim = it.unit_cost_santim
+            prod.updated_at = now_utc
+            session.flush()
+
+        new_cost = prod.cost_price_santim
+        new_on_hand = get_total_stock_on_hand(session, tenant_id, prod.id)
+
+        batch_num_used = None
+        if mov.batch_id:
+            b_row = session.execute(
+                select(ProductBatch).where(ProductBatch.id == mov.batch_id)
+            ).scalar_one_or_none()
+            batch_num_used = b_row.batch_number if b_row else it.batch_number
+
+        margin_pct_after = 0.0
+        margin_compressed = False
+        if prod.selling_price_santim > 0 and new_cost > 0:
+            gp_unit = prod.selling_price_santim - new_cost
+            margin_pct_after = calculate_gross_margin_percentage(prod.selling_price_santim, gp_unit)
+            if margin_pct_after < MARGIN_COMPRESSION_THRESHOLD_PCT:
+                margin_compressed = True
+                sev = "CRITICAL" if margin_pct_after < 0 else ("HIGH" if margin_pct_after < 5.0 else "WARNING")
+                rec_price = _recommended_price_for_margin(new_cost, 0.15)
+                margin_alerts.append(
+                    MarginCompressionWarning(
+                        product_id=prod.id,
+                        sku=prod.sku,
+                        name=prod.name,
+                        selling_price_santim=prod.selling_price_santim,
+                        previous_cost_santim=prev_cost,
+                        new_cost_santim=new_cost,
+                        margin_pct=margin_pct_after,
+                        severity=sev,
+                        recommended_selling_price_santim=rec_price,
+                        recommended_action=(
+                            f"Cost updated to {new_cost / 100:.2f} ETB leaving {margin_pct_after}% margin "
+                            f"(below 10%). Raise retail price from {prod.selling_price_santim / 100:.2f} ETB "
+                            f"to {rec_price / 100:.2f} ETB for 15% margin."
+                        ),
+                    )
+                )
+
+        line_results.append(
+            ReceiveBatchLineResult(
+                product_id=prod.id,
+                sku=prod.sku,
+                name=prod.name,
+                quantity=it.quantity,
+                unit_cost_santim=it.unit_cost_santim,
+                previous_cost_santim=prev_cost,
+                new_cost_santim=new_cost,
+                new_on_hand=new_on_hand,
+                batch_number=batch_num_used,
+                expiry_date=it.expiry_date.isoformat() if it.expiry_date else None,
+                movement_id=mov.id,
+                margin_pct_after=margin_pct_after,
+                margin_compressed=margin_compressed,
+            )
+        )
+
+    # 8. Evidence level & supplier payable
+    evidence_enum: EvidenceLevel | None = None
+    if clean_payment_status == "paid_transfer":
+        evidence_enum = EvidenceLevel.L2
+    elif clean_payment_status == "paid_cash":
+        evidence_enum = EvidenceLevel.L3
+
+    payable_santim = total_cost_santim if clean_payment_status == "supplier_credit" else 0
+
+    # 9. Emit append-only inventory.stock_received event
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.stock_received",
+        aggregate_type="purchase_order" if po else "warehouse",
+        aggregate_id=po.id if po else warehouse.id,
+        actor_id=actor_id,
+        evidence_level=evidence_enum,
+        payload={
+            "receipt_id": str(receipt_id),
+            "idempotency_key": clean_idemp,
+            "warehouse_id": str(warehouse.id),
+            "supplier_id": str(supplier.id) if supplier else None,
+            "purchase_order_id": str(po.id) if po else None,
+            "payment_status": clean_payment_status,
+            "payment_reference": clean_ref,
+            "supplier_invoice_number": supplier_invoice_number,
+            "total_cost_santim": total_cost_santim,
+            "supplier_payable_santim": payable_santim,
+            "items_count": len(line_results),
+            "items": [
+                {
+                    "product_id": str(r.product_id),
+                    "sku": r.sku,
+                    "name": r.name,
+                    "quantity": r.quantity,
+                    "unit_cost_santim": r.unit_cost_santim,
+                    "previous_cost_santim": r.previous_cost_santim,
+                    "new_cost_santim": r.new_cost_santim,
+                    "new_on_hand": r.new_on_hand,
+                    "batch_number": r.batch_number,
+                    "expiry_date": r.expiry_date,
+                    "movement_id": str(r.movement_id),
+                    "margin_pct_after": r.margin_pct_after,
+                    "margin_compressed": r.margin_compressed,
+                }
+                for r in line_results
+            ],
+            "margin_alerts_triggered": [
+                {
+                    "product_id": str(a.product_id),
+                    "sku": a.sku,
+                    "name": a.name,
+                    "selling_price_santim": a.selling_price_santim,
+                    "previous_cost_santim": a.previous_cost_santim,
+                    "new_cost_santim": a.new_cost_santim,
+                    "margin_pct": a.margin_pct,
+                    "severity": a.severity,
+                    "recommended_selling_price_santim": a.recommended_selling_price_santim,
+                    "recommended_action": a.recommended_action,
+                }
+                for a in margin_alerts
+            ],
+        },
+    )
+
+    return StockBatchReceiveResult(
+        receipt_id=receipt_id,
+        tenant_id=tenant_id,
+        warehouse_id=warehouse.id,
+        supplier_id=supplier.id if supplier else None,
+        purchase_order_id=po.id if po else None,
+        payment_status=clean_payment_status,
+        evidence_level=evidence_enum.value if evidence_enum else None,
+        payment_reference=clean_ref,
+        total_cost_santim=total_cost_santim,
+        supplier_payable_santim=payable_santim,
+        items_count=len(line_results),
+        items=line_results,
+        margin_alerts_triggered=margin_alerts,
+        received_at=now_utc,
+        is_idempotent_replay=False,
+    )
+
+
+def get_supplier_payables_map(session: Session, tenant_id: uuid.UUID) -> dict[str, int]:
+    """Read-only aggregation of tracked supplier credit payables from inventory.stock_received events."""
+    events = session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "inventory.stock_received",
+        )
+    ).scalars().all()
+    payables: dict[str, int] = {}
+    for ev in events:
+        p = ev.payload or {}
+        sup_id = p.get("supplier_id")
+        payable = int(p.get("supplier_payable_santim", 0) or 0)
+        if sup_id and payable > 0:
+            payables[sup_id] = payables.get(sup_id, 0) + payable
+    return payables

@@ -100,8 +100,10 @@ class MatchTier(str, Enum):
 
 class UserRole(str, Enum):
     OWNER = "owner"
+    MANAGER = "manager"
     CASHIER = "cashier"
     WAREHOUSE_MANAGER = "warehouse_manager"
+    STOREKEEPER = "storekeeper"
     ACCOUNTANT = "accountant"
 
 

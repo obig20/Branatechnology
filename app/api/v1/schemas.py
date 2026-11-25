@@ -8,7 +8,7 @@ fields are ETB floats derived from integer santim at the response boundary.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class OkOut(BaseModel):
@@ -290,6 +290,11 @@ class DailyBriefingWhatHappenedOut(BaseModel):
     cashVarianceEtb: float
     varianceStatus: str
     salesGrowthVs7dayAvgPct: float
+    totalCogsEtb: float = 0.0
+    grossProfitEtb: float = 0.0
+    grossMarginPct: float = 0.0
+    totalCogsSantim: int = 0
+    grossProfitSantim: int = 0
 
 
 class DailyBriefingTopSKUOut(BaseModel):
@@ -304,6 +309,7 @@ class DailyBriefingWhyItHappenedOut(BaseModel):
     cashVarianceNarrative: str
     creditExpansionNarrative: str
     tenderMixNarrative: str
+    grossMarginNarrative: str = ""
 
 
 class DailyBriefingActionItemOut(BaseModel):
@@ -314,8 +320,42 @@ class DailyBriefingActionItemOut(BaseModel):
     urgency: str
 
 
+class MarginCompressionAlertOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    sellingPriceEtb: float
+    sellingPriceSantim: int
+    costPriceEtb: float
+    costPriceSantim: int
+    previousCostSantim: int = 0
+    newCostSantim: int = 0
+    marginPct: float
+    severity: str
+    recommendedSellingPriceEtb: float
+    recommendedSellingPriceSantim: int
+    recommendedAction: str
+
+
+class BatchHealthAlertOut(BaseModel):
+    alertType: str
+    productId: str
+    sku: str
+    name: str
+    batchNumber: str | None = None
+    expiryDate: str | None = None
+    daysRemaining: int | None = None
+    quantity: int
+    atRiskValueEtb: float
+    atRiskValueSantim: int
+    urgency: str
+    recommendedAction: str
+
+
 class DailyBriefingWhatToDoTomorrowOut(BaseModel):
     prioritizedActions: list[DailyBriefingActionItemOut]
+    marginCompressionAlerts: list[MarginCompressionAlertOut] = []
+    batchHealthAlerts: list[BatchHealthAlertOut] = []
 
 
 class DailyBriefingOut(BaseModel):
@@ -395,6 +435,194 @@ class POSCatalogSyncOut(BaseModel):
     products: list[POSCatalogProductItem]
     customers: list[POSCatalogCustomerItem]
     serverTime: str
+
+
+# ---------------------------------------------------------------------------
+# Module 006: Stock Receiving, Suppliers & Margin Health BI Schemas
+# ---------------------------------------------------------------------------
+class SupplierCreateRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    phone: str | None = Field(default=None, max_length=32)
+    tin_number: str | None = Field(
+        default=None,
+        max_length=32,
+        validation_alias=AliasChoices("tin_number", "tinNumber"),
+    )
+    lead_time_days: int = Field(
+        default=7,
+        ge=1,
+        le=365,
+        validation_alias=AliasChoices("lead_time_days", "leadTimeDays"),
+    )
+    payment_terms_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        validation_alias=AliasChoices("payment_terms_days", "paymentTermsDays"),
+    )
+
+
+class SupplierOut(BaseModel):
+    id: str
+    name: str
+    phone: str | None = None
+    tin_number: str | None = None
+    lead_time_days: int
+    payment_terms_days: int
+    outstanding_payable_santim: int = 0
+    outstanding_payable_etb: float = 0.0
+
+
+class SuppliersListOut(BaseModel):
+    suppliers: list[SupplierOut]
+
+
+class ReceiveBatchItemIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    productId: str = Field(
+        min_length=1,
+        max_length=64,
+        validation_alias=AliasChoices("productId", "product_id"),
+    )
+    quantity: int = Field(gt=0, le=1_000_000)
+    unitCostEtb: float | None = Field(
+        default=None,
+        ge=0,
+        le=1_000_000_000,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("unitCostEtb", "unit_cost_etb"),
+    )
+    unitCostSantim: int | None = Field(
+        default=None,
+        ge=0,
+        le=100_000_000_000,
+        validation_alias=AliasChoices("unitCostSantim", "unit_cost_santim"),
+    )
+    batchNumber: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("batchNumber", "batch_number"),
+    )
+    expiryDate: str | None = Field(
+        default=None,
+        max_length=32,
+        validation_alias=AliasChoices("expiryDate", "expiry_date"),
+    )
+
+
+class ReceiveBatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotencyKey: str = Field(
+        min_length=1,
+        max_length=128,
+        validation_alias=AliasChoices("idempotencyKey", "idempotency_key"),
+    )
+    warehouseId: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("warehouseId", "warehouse_id"),
+    )
+    supplierId: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("supplierId", "supplier_id"),
+    )
+    purchaseOrderId: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("purchaseOrderId", "purchase_order_id"),
+    )
+    paymentStatus: str = Field(
+        default="paid_cash",
+        max_length=32,
+        validation_alias=AliasChoices("paymentStatus", "payment_status"),
+    )
+    paymentReference: str | None = Field(
+        default=None,
+        max_length=255,
+        validation_alias=AliasChoices("paymentReference", "payment_reference"),
+    )
+    supplierInvoiceNumber: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("supplierInvoiceNumber", "supplier_invoice_number"),
+    )
+    costingMethod: str = Field(
+        default="wac",
+        max_length=16,
+        validation_alias=AliasChoices("costingMethod", "costing_method"),
+    )
+    notes: str | None = Field(default=None, max_length=1000)
+    items: list[ReceiveBatchItemIn] = Field(min_length=1, max_length=200)
+
+
+class ReceiveBatchLineOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    quantity: int
+    unitCostSantim: int
+    unitCostEtb: float
+    previousCostSantim: int
+    newCostSantim: int
+    newOnHand: int
+    batchNumber: str | None = None
+    expiryDate: str | None = None
+    movementId: str
+    marginPctAfter: float
+    marginCompressed: bool
+
+
+class ReceiveBatchOut(BaseModel):
+    ok: bool = True
+    receiptId: str
+    purchaseOrderId: str | None = None
+    warehouseId: str
+    supplierId: str | None = None
+    paymentStatus: str
+    evidenceLevel: str | None = None
+    paymentReference: str | None = None
+    totalCostSantim: int
+    totalCostEtb: float
+    supplierPayableSantim: int
+    supplierPayableEtb: float
+    itemsCount: int
+    items: list[ReceiveBatchLineOut]
+    marginAlertsTriggered: list[MarginCompressionAlertOut]
+    isIdempotentReplay: bool = False
+    receivedAt: str
+
+
+class RecentCostChangeOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    previousCostSantim: int
+    newCostSantim: int
+    deltaSantim: int
+    receivedAt: str
+
+
+class MarginHealthOut(BaseModel):
+    periodDays: int
+    periodRevenueSantim: int
+    periodRevenueEtb: float
+    periodCogsSantim: int
+    periodCogsEtb: float
+    periodGrossProfitSantim: int
+    periodGrossProfitEtb: float
+    periodGrossMarginPercentage: float
+    totalStockValueCostSantim: int
+    totalStockValueRetailSantim: int
+    marginCompressionAlerts: list[MarginCompressionAlertOut]
+    nearExpiryAlerts: list[BatchHealthAlertOut]
+    overstockAlerts: list[BatchHealthAlertOut]
+    recentCostChanges: list[RecentCostChangeOut]
+
 
 
 

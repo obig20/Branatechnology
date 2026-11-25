@@ -8,6 +8,7 @@ All monetary metrics stored and computed in integer Santim (Rule 1).
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.inventory.costing import calculate_gross_margin_percentage, calculate_gross_profit
 from app.kernel.enums import StockMovementType
 from app.kernel.models import (
+    Event,
     Invoice,
     InvoiceItem,
     Product,
@@ -26,6 +28,7 @@ from app.kernel.models import (
     StockMovement,
     Supplier,
 )
+from app.kernel.tenant import set_tenant
 
 
 def get_inventory_dashboard_kpis(
@@ -457,3 +460,209 @@ def get_margin_alerts(
                     "message": f"'{p.name}' has a thin margin of {margin}%.",
                 })
     return alerts
+
+
+def compute_inventory_margin_health(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    days: int = 30,
+    expiry_days: int = 30,
+    margin_threshold_pct: float = 10.0,
+) -> dict:
+    """
+    Strictly read-only BI engine for Inventory Margin Health:
+    - Real period gross profit (revenue_santim - cogs_santim) & gross margin %.
+    - Margin Compression Alerts (products with retail margin < threshold, e.g. <10%,
+      cross-referenced with recent supplier cost inflation).
+    - Near-Expiry / Expired Batch Alerts & Overstocked SKU Alerts with concrete
+      merchant actions (repricing, bundle promotions, reorder pauses).
+    """
+    set_tenant(session, tenant_id)
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    start_date = today - timedelta(days=max(1, days))
+
+    # 1. Core Financial KPIs
+    kpis = get_inventory_dashboard_kpis(session, tenant_id, start_date=start_date, end_date=today)
+
+    # 2. Recent stock_received events to inspect landed cost inflation
+    cutoff_dt = now - timedelta(days=max(1, days))
+    receive_events = session.execute(
+        select(Event)
+        .where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "inventory.stock_received",
+            Event.created_at >= cutoff_dt,
+        )
+        .order_by(Event.created_at.desc())
+    ).scalars().all()
+
+    latest_cost_shift_by_prod: dict[str, dict] = {}
+    recent_cost_changes: list[dict] = []
+    for ev in receive_events:
+        payload = ev.payload or {}
+        for item in payload.get("items", []):
+            pid = item.get("product_id")
+            prev_cost = int(item.get("previous_cost_santim", 0) or 0)
+            new_cost = int(item.get("new_cost_santim", 0) or 0)
+            if pid and pid not in latest_cost_shift_by_prod:
+                latest_cost_shift_by_prod[pid] = {
+                    "previous_cost_santim": prev_cost,
+                    "new_cost_santim": new_cost,
+                    "received_at": ev.created_at.isoformat(),
+                }
+            if prev_cost > 0 and new_cost != prev_cost:
+                recent_cost_changes.append({
+                    "product_id": pid,
+                    "sku": item.get("sku", ""),
+                    "name": item.get("name", ""),
+                    "previous_cost_santim": prev_cost,
+                    "new_cost_santim": new_cost,
+                    "delta_santim": new_cost - prev_cost,
+                    "received_at": ev.created_at.isoformat(),
+                })
+
+    # 3. Margin Compression Alerts (< margin_threshold_pct)
+    products = session.execute(
+        select(
+            Product,
+            func.coalesce(func.sum(StockLevel.quantity_on_hand), 0).label("on_hand"),
+        )
+        .outerjoin(StockLevel, StockLevel.product_id == Product.id)
+        .where(Product.tenant_id == tenant_id, Product.is_active.is_(True))
+        .group_by(Product.id)
+    ).all()
+
+    velocity_list = get_sales_velocity(session, tenant_id, days=days)
+    velocity_by_pid = {v["product_id"]: v for v in velocity_list}
+
+    margin_compression_alerts: list[dict] = []
+    overstock_alerts: list[dict] = []
+
+    for prod, on_hand_raw in products:
+        on_hand = int(on_hand_raw)
+        pid_str = str(prod.id)
+        if prod.selling_price_santim > 0 and prod.cost_price_santim > 0:
+            gp_unit = prod.selling_price_santim - prod.cost_price_santim
+            margin_pct = calculate_gross_margin_percentage(prod.selling_price_santim, gp_unit)
+            if margin_pct < margin_threshold_pct:
+                sev = "CRITICAL" if margin_pct < 0 else ("HIGH" if margin_pct < 5.0 else "WARNING")
+                rec_price_santim = int(math.ceil(prod.cost_price_santim / 0.85))
+                shift = latest_cost_shift_by_prod.get(pid_str)
+                cost_context = ""
+                if shift and shift["new_cost_santim"] > shift["previous_cost_santim"] > 0:
+                    cost_context = (
+                        f" Restock cost rose from {shift['previous_cost_santim']/100:.2f} to "
+                        f"{shift['new_cost_santim']/100:.2f} ETB."
+                    )
+                margin_compression_alerts.append({
+                    "product_id": pid_str,
+                    "sku": prod.sku,
+                    "name": prod.name,
+                    "selling_price_santim": prod.selling_price_santim,
+                    "cost_price_santim": prod.cost_price_santim,
+                    "previous_cost_santim": shift["previous_cost_santim"] if shift else prod.cost_price_santim,
+                    "new_cost_santim": prod.cost_price_santim,
+                    "margin_pct": margin_pct,
+                    "severity": sev,
+                    "recommended_selling_price_santim": rec_price_santim,
+                    "recommended_action": (
+                        f"Retail margin is {margin_pct}% (below {margin_threshold_pct:.0f}% target).{cost_context} "
+                        f"Adjust retail price from {prod.selling_price_santim/100:.2f} ETB to "
+                        f"{rec_price_santim/100:.2f} ETB to restore a 15% margin."
+                    ),
+                })
+
+        # Overstock check: exceeds max_stock_level or > 90 days inventory remaining
+        vel_info = velocity_by_pid.get(pid_str)
+        dir_days = vel_info["days_of_inventory_remaining"] if vel_info else None
+        is_over_max = prod.max_stock_level > 0 and on_hand > prod.max_stock_level
+        is_high_dir = dir_days is not None and dir_days > 90 and on_hand > 0
+        if is_over_max or is_high_dir:
+            trapped = on_hand * prod.cost_price_santim
+            reason_detail = (
+                f"exceeds max stock target ({on_hand} vs {prod.max_stock_level} {prod.base_uom})"
+                if is_over_max
+                else f"at {dir_days} days of supply (> 90 days)"
+            )
+            overstock_alerts.append({
+                "alert_type": "OVERSTOCKED",
+                "product_id": pid_str,
+                "sku": prod.sku,
+                "name": prod.name,
+                "batch_number": None,
+                "expiry_date": None,
+                "days_remaining": int(dir_days) if dir_days is not None else None,
+                "quantity": on_hand,
+                "at_risk_value_santim": trapped,
+                "urgency": "MEDIUM",
+                "recommended_action": (
+                    f"Overstocked: {on_hand} {prod.base_uom} {reason_detail} "
+                    f"({trapped/100:.2f} ETB tied up). Pause supplier reorders and run a multi-pack bundle promotion."
+                ),
+            })
+
+    margin_compression_alerts.sort(key=lambda a: a["margin_pct"])
+
+    # 4. Near-Expiry & Expired Batch Alerts
+    exp_cutoff = today + timedelta(days=max(1, expiry_days))
+    batches = session.execute(
+        select(ProductBatch, Product)
+        .join(Product, Product.id == ProductBatch.product_id)
+        .where(
+            ProductBatch.tenant_id == tenant_id,
+            ProductBatch.remaining_quantity > 0,
+            ProductBatch.is_quarantined.is_(False),
+            ProductBatch.expiry_date.isnot(None),
+            ProductBatch.expiry_date <= exp_cutoff,
+        )
+        .order_by(ProductBatch.expiry_date.asc())
+    ).all()
+
+    near_expiry_alerts: list[dict] = []
+    for batch, prod in batches:
+        days_left = (batch.expiry_date - today).days
+        at_risk = batch.remaining_quantity * batch.unit_cost_santim
+        if days_left < 0:
+            alert_type = "EXPIRED"
+            urgency = "HIGH"
+            action = (
+                f"Batch {batch.batch_number} ({batch.remaining_quantity} {prod.base_uom}) expired on "
+                f"{batch.expiry_date.isoformat()}. Quarantine immediately and write off {at_risk/100:.2f} ETB."
+            )
+        else:
+            alert_type = "NEAR_EXPIRY"
+            urgency = "HIGH" if days_left <= 14 else "MEDIUM"
+            action = (
+                f"Batch {batch.batch_number} expires in {days_left} day(s) on {batch.expiry_date.isoformat()} "
+                f"({batch.remaining_quantity} {prod.base_uom}, {at_risk/100:.2f} ETB at risk). "
+                f"Prioritize FEFO shelf placement and run a clearance bundle promotion."
+            )
+        near_expiry_alerts.append({
+            "alert_type": alert_type,
+            "product_id": str(prod.id),
+            "sku": prod.sku,
+            "name": prod.name,
+            "batch_number": batch.batch_number,
+            "expiry_date": batch.expiry_date.isoformat(),
+            "days_remaining": days_left,
+            "quantity": batch.remaining_quantity,
+            "at_risk_value_santim": at_risk,
+            "urgency": urgency,
+            "recommended_action": action,
+        })
+
+    return {
+        "period_days": days,
+        "period_revenue_santim": kpis["period_revenue_santim"],
+        "period_cogs_santim": kpis["period_cogs_santim"],
+        "period_gross_profit_santim": kpis["period_gross_profit_santim"],
+        "period_gross_margin_percentage": kpis["period_gross_margin_percentage"],
+        "total_stock_value_cost_santim": kpis["total_stock_value_cost_santim"],
+        "total_stock_value_retail_santim": kpis["total_stock_value_retail_santim"],
+        "margin_compression_alerts": margin_compression_alerts,
+        "near_expiry_alerts": near_expiry_alerts,
+        "overstock_alerts": overstock_alerts,
+        "recent_cost_changes": recent_cost_changes[:20],
+    }

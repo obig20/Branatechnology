@@ -45,9 +45,9 @@ from app.inventory.replenishment import (
 from app.inventory.service import (
     add_uom_conversion,
     adjust_stock,
+    assert_stock_modify_role,
     create_product,
     create_product_category,
-    create_supplier,
     create_warehouse,
     dispatch_stock,
     get_or_create_stock_level,
@@ -56,7 +56,6 @@ from app.inventory.service import (
     get_total_stock_on_hand,
     list_product_categories,
     list_products,
-    list_suppliers,
     list_warehouses,
     receive_stock,
     record_damaged_stock,
@@ -74,6 +73,14 @@ def require_inventory_enabled():
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Inventory management is not enabled.",
         )
+
+
+def require_stock_modify_role(principal: ApiPrincipal = Depends(api_auth)) -> ApiPrincipal:
+    try:
+        assert_stock_modify_role(principal.user.role)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    return principal
 
 
 router = APIRouter(
@@ -328,51 +335,6 @@ def add_warehouse(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.get("/suppliers")
-def get_suppliers(
-    principal: ApiPrincipal = Depends(api_auth),
-    session: Session = Depends(get_session),
-):
-    suppliers = list_suppliers(session, principal.tenant.id)
-    return {
-        "suppliers": [
-            {
-                "id": str(s.id),
-                "name": s.name,
-                "phone": s.phone,
-                "tin_number": s.tin_number,
-                "lead_time_days": s.lead_time_days,
-                "payment_terms_days": s.payment_terms_days,
-            }
-            for s in suppliers
-        ]
-    }
-
-
-@router.post("/suppliers", status_code=status.HTTP_201_CREATED)
-def add_supplier(
-    data: SupplierCreateIn,
-    principal: ApiPrincipal = Depends(api_auth),
-    session: Session = Depends(get_session),
-):
-    try:
-        sup = create_supplier(
-            session,
-            tenant_id=principal.tenant.id,
-            name=data.name,
-            phone=data.phone,
-            tin_number=data.tin_number,
-            lead_time_days=data.lead_time_days,
-            payment_terms_days=data.payment_terms_days,
-        )
-        res = {"id": str(sup.id), "name": sup.name}
-        session.commit()
-        return res
-    except Exception as exc:
-        session.rollback()
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
 @router.get("/categories")
 def get_categories(
     principal: ApiPrincipal = Depends(api_auth),
@@ -454,7 +416,7 @@ def get_products(
 @router.post("/products", status_code=status.HTTP_201_CREATED)
 def add_product(
     data: ProductCreateIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -486,6 +448,9 @@ def add_product(
     except DuplicateSKUError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError as exc:
+        session.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -497,7 +462,7 @@ def add_product(
 @router.post("/movements/receive", status_code=status.HTTP_201_CREATED)
 def receive_goods(
     data: StockReceiveIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -524,6 +489,9 @@ def receive_goods(
         }
         session.commit()
         return res
+    except PermissionError as exc:
+        session.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
     except InventoryError as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -567,7 +535,7 @@ def dispatch_goods(
 @router.post("/movements/transfer", status_code=status.HTTP_201_CREATED)
 def transfer_goods(
     data: StockTransferIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -599,7 +567,7 @@ def transfer_goods(
 @router.post("/movements/adjust")
 def adjust_inventory_count(
     data: StockAdjustIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -630,7 +598,7 @@ def adjust_inventory_count(
 @router.post("/movements/damage")
 def write_off_damage(
     data: StockDamageIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -662,7 +630,7 @@ def write_off_damage(
 @router.post("/movements/expiry")
 def write_off_expiry(
     data: StockExpiryIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
@@ -694,7 +662,7 @@ def write_off_expiry(
 @router.post("/audit-count")
 def run_physical_count_audit(
     data: AuditCountIn,
-    principal: ApiPrincipal = Depends(api_auth),
+    principal: ApiPrincipal = Depends(require_stock_modify_role),
     session: Session = Depends(get_session),
 ):
     try:
