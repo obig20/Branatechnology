@@ -4,9 +4,9 @@ WORKDIR /app
 
 ARG REQUIREMENT_FILE=requirements/prod.txt
 
-# System deps
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev gcc curl \
+# System deps (includes postgresql-client for verified pg_dump/pg_restore backups)
+RUN apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+    libpq-dev gcc curl postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/ ./requirements/
@@ -18,7 +18,8 @@ RUN groupadd -g 10001 dailyclose && \
 
 COPY . .
 
-RUN chown -R dailyclose:dailyclose /app
+RUN mkdir -p /var/backups/dailyclose && \
+    chown -R dailyclose:dailyclose /app /var/backups/dailyclose
 
 USER dailyclose
 
