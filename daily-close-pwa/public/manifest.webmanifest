@@ -1,0 +1,22 @@
+{
+  "id": "/",
+  "name": "Daily Close",
+  "short_name": "Daily Close",
+  "description": "Offline-first POS, inventory, credit ledger & daily close for Ethiopian SMEs.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f5f7f3",
+  "theme_color": "#0c705b",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
+  "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

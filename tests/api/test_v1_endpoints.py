@@ -243,7 +243,7 @@ class TestDashboardAndShops:
         rows = client.get("/api/v1/shops/overdue").json()
         assert [r["name"] for r in rows] == ["Kebede Mini Market", "Aaa No Debt"]
         assert rows[1]["owed"] == 0.0 and rows[1]["lastSale"] == "No sales yet"
-        assert set(rows[0]) == {"id", "name", "phone", "telegram", "owed", "overdueDays", "lastSale"}
+        assert set(rows[0]) == {"id", "name", "phone", "telegram", "owed", "overdueDays", "lastSale", "creditLimitEtb"}
 
     def test_other_tenants_data_is_invisible(self, client, db_session, tenant, owner, shop):
         t2 = Tenant(id=uuid.uuid4(), name="Other", created_at=_now())

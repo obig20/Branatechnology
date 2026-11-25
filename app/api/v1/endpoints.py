@@ -1517,7 +1517,7 @@ def get_daily_close_briefing_endpoint(
     principal: ApiPrincipal = Depends(api_auth),
 ):
     """
-    Read-only AI Business Intelligence Briefing for Daily Close:
+    Read-only Daily Business Briefing & Action Plan (የዕለት የንግድ ማጠቃለያ) for Daily Close:
     - Part 1: What Happened Today (financial totals, real COGS & gross margin, variance vs 7-day avg)
     - Part 2: Why It Happened (top revenue SKUs, variance root causes, credit dynamics, margin notes)
     - Part 3: What To Do Tomorrow (prioritized actions, margin compression & batch/overstock alerts)

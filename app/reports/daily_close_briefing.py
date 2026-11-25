@@ -1,7 +1,7 @@
 """
 app/reports/daily_close_briefing.py
 
-AI Business Intelligence & Decision Support service for End-of-Day Daily Close.
+Daily Business Briefing & Action Plan service for End-of-Day Daily Close (የዕለት የንግድ ማጠቃለያ).
 Generates an actionable 3-part structured briefing:
   Part 1: What Happened Today (financial totals, cash drawer, credit delta, vs 7-day average)
   Part 2: Why It Happened (top revenue SKUs, variance root-causes, credit dynamics)
