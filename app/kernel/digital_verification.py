@@ -15,13 +15,13 @@ Enforces:
 from __future__ import annotations
 
 import re
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -262,12 +262,16 @@ def verify_external_receipt_reference(
         return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
     try:
-        with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
-            resp = client.get(target_url)
-        if resp.status_code != 200 or not resp.text:
-            return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
-        body = resp.text
-        if reference.upper() not in body.upper():
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": "DailyClose/1.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            if resp.status != 200:
+                return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+            body = resp.read().decode("utf-8", errors="replace")
+        if not body or reference.upper() not in body.upper():
             return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
         extracted_santim = 0
