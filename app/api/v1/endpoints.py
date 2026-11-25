@@ -57,6 +57,9 @@ from app.api.v1.schemas import (
     POSCheckoutIn,
     POSCheckoutOut,
     POSProductLookupOut,
+    SMSSalePreviewIn,
+    SMSSalePreviewOut,
+    SMSSaleSuggestionOut,
     POSReceiptLineItemOut,
     POSReceiptOut,
     POSReceiptTenderOut,
@@ -108,11 +111,13 @@ from app.kernel.credits import (
     record_credit_repayment,
 )
 from app.kernel.pos import (
+    DuplicatePOSReferenceError,
     POSItemInput,
     POSPermissionError,
     POSTenderInput,
     POSValidationError,
     execute_pos_checkout,
+    preview_sms_sale,
 )
 from app.inventory.analytics import compute_inventory_margin_health
 from app.inventory.exceptions import (
@@ -736,6 +741,9 @@ def pos_checkout(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
     except InsufficientStockError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+    except DuplicatePOSReferenceError as exc:
+        session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     except ProductNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -759,6 +767,47 @@ def pos_checkout(
         creditRemainingEtb=santim_to_etb(result.credit_remaining_santim),
         itemsCount=result.items_count,
         isIdempotentReplay=result.is_idempotent_replay,
+    )
+
+
+@router.post("/pos/sms-sale-preview", response_model=SMSSalePreviewOut)
+def pos_sms_sale_preview(
+    body: SMSSalePreviewIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Read-only helper that parses a Telebirr/CBE SMS, checks for duplicate reference reuse,
+    and returns exact-match single-SKU quantity suggestions.
+    """
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+    try:
+        res = preview_sms_sale(session, tenant_id=tenant.id, sms_text=body.smsText)
+    except (InvalidReceiptError, POSValidationError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    return SMSSalePreviewOut(
+        amountSantim=res.amount_santim,
+        amountEtb=santim_to_etb(res.amount_santim),
+        method=res.method,
+        referenceCode=res.reference_code,
+        payerName=res.payer_name,
+        timestamp=res.timestamp,
+        alreadyRecorded=res.already_recorded,
+        alreadyRecordedAt=res.already_recorded_at,
+        suggestions=[
+            SMSSaleSuggestionOut(
+                productId=str(s.product_id),
+                sku=s.sku,
+                name=s.name,
+                quantity=s.quantity,
+                unitPriceEtb=santim_to_etb(s.unit_price_santim),
+                totalEtb=santim_to_etb(s.total_santim),
+                onHand=s.on_hand,
+            )
+            for s in res.suggestions
+        ],
     )
 
 

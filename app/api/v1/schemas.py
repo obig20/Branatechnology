@@ -207,6 +207,32 @@ class POSProductLookupOut(BaseModel):
     onHand: int
 
 
+class SMSSalePreviewIn(BaseModel):
+    smsText: str
+
+
+class SMSSaleSuggestionOut(BaseModel):
+    productId: str
+    sku: str
+    name: str
+    quantity: int
+    unitPriceEtb: float
+    totalEtb: float
+    onHand: int
+
+
+class SMSSalePreviewOut(BaseModel):
+    amountSantim: int
+    amountEtb: float
+    method: str
+    referenceCode: str
+    payerName: str | None = None
+    timestamp: str
+    alreadyRecorded: bool = False
+    alreadyRecordedAt: str | None = None
+    suggestions: list[SMSSaleSuggestionOut] = Field(default_factory=list)
+
+
 class POSTenderShareOut(BaseModel):
     paymentMethod: str
     totalEtb: float
