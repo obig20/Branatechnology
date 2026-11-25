@@ -384,33 +384,68 @@ def compute_daily_close_briefing(
             )
         )
 
-    # Priority 2: Overdue Credit Recovery Follow-ups
-    overdue_invoices = session.execute(
-        select(Invoice, Retailer)
+    # Priority 2: Overdue & Open Credit Recovery Follow-ups
+    matched_sq = (
+        select(
+            PaymentMatch.invoice_id.label("invoice_id"),
+            func.coalesce(func.sum(PaymentMatch.matched_santim), 0).label("paid_santim"),
+        )
+        .where(
+            PaymentMatch.tenant_id == tenant_id,
+            PaymentMatch.state == MatchState.CONFIRMED.value,
+        )
+        .group_by(PaymentMatch.invoice_id)
+        .subquery()
+    )
+    open_receivable_rows = session.execute(
+        select(
+            Invoice,
+            Retailer,
+            (Invoice.amount_santim - func.coalesce(matched_sq.c.paid_santim, 0)).label("remaining_santim"),
+        )
         .outerjoin(Retailer, Invoice.retailer_id == Retailer.id)
+        .outerjoin(matched_sq, Invoice.id == matched_sq.c.invoice_id)
         .where(
             Invoice.tenant_id == tenant_id,
             Invoice.state.in_([InvoiceState.OPEN.value, InvoiceState.PARTIALLY_PAID.value]),
-            Invoice.due_date <= target_date,
         )
-        .order_by(Invoice.due_date.asc())
-        .limit(3)
+        .order_by(Invoice.due_date.asc(), Invoice.issued_date.asc())
     ).all()
 
-    if overdue_invoices:
-        top_overdue_inv, top_retailer = overdue_invoices[0]
-        customer_name = top_retailer.name if top_retailer else "Customer"
-        overdue_amt = santim_to_etb(top_overdue_inv.amount_santim)
+    unpaid_rows = [(inv, ret, int(rem)) for inv, ret, rem in open_receivable_rows if int(rem) > 0]
+    overdue_rows = [r for r in unpaid_rows if r[0].due_date is not None and r[0].due_date <= target_date]
+
+    if overdue_rows:
+        top_inv, top_ret, top_rem_santim = overdue_rows[0]
+        customer_name = top_ret.name if top_ret else "Customer"
+        overdue_amt = santim_to_etb(top_rem_santim)
         actions.append(
             ActionItem(
                 priority=2,
                 category="CREDIT_COLLECTION",
                 title=f"Collect Overdue Debt from {customer_name}",
                 description=(
-                    f"Invoice {top_overdue_inv.invoice_number} ({overdue_amt:.2f} ETB) was due on "
-                    f"{top_overdue_inv.due_date.isoformat()}. Send SMS / Telegram repayment reminder."
+                    f"Invoice {top_inv.invoice_number} ({overdue_amt:.2f} ETB remaining) was due on "
+                    f"{top_inv.due_date.isoformat()}. Send SMS / Telegram repayment reminder."
                 ),
                 urgency="HIGH",
+            )
+        )
+    elif unpaid_rows:
+        top_inv, top_ret, top_rem_santim = unpaid_rows[0]
+        customer_name = top_ret.name if top_ret else "Customer"
+        remaining_amt = santim_to_etb(top_rem_santim)
+        due_str = top_inv.due_date.isoformat() if top_inv.due_date else "upcoming"
+        actions.append(
+            ActionItem(
+                priority=2,
+                category="CREDIT_COLLECTION",
+                title=f"Follow Up Open Credit with {customer_name}",
+                description=(
+                    f"Invoice {top_inv.invoice_number} has {remaining_amt:.2f} ETB remaining balance "
+                    f"(due {due_str}). Track repayment progress before due date."
+                ),
+                urgency="MEDIUM",
             )
         )
     else:

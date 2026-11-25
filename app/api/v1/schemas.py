@@ -105,7 +105,7 @@ class AuthOut(BaseModel):
 class RepaymentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    shopId: str = Field(min_length=1, max_length=64)
+    shopId: str | None = Field(default=None, min_length=1, max_length=64)
     amount: float = Field(gt=0, le=1_000_000_000, allow_inf_nan=False)
     paymentMethod: str = Field(default="cash", min_length=1, max_length=32)
     idempotencyKey: str = Field(min_length=1, max_length=128)

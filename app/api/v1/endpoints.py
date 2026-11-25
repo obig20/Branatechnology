@@ -463,20 +463,18 @@ def public_dispute_balance(
 # ---------------------------------------------------------------------------
 # G. Customer Credit Repayments & BI Insights
 # ---------------------------------------------------------------------------
-@router.post("/credits/repayments", response_model=RepaymentOut)
-def create_repayment(
+def _execute_repayment(
+    session: Session,
+    principal: ApiPrincipal,
+    *,
+    shop_id_raw: str,
     body: RepaymentIn,
-    session: Session = Depends(get_session),
-    principal: ApiPrincipal = Depends(api_auth),
-):
-    """
-    Record an in-person customer credit repayment.
-    Applies payment across open invoices in FIFO order and updates customer balance.
-    """
+) -> RepaymentOut:
+    """Shared credit repayment execution helper enforcing RLS and idempotency."""
     tenant, user = principal.tenant, principal.user
     set_tenant(session, tenant.id)
 
-    retailer_id = _parse_uuid(body.shopId, "shopId")
+    retailer_id = _parse_uuid(shop_id_raw, "shopId")
     try:
         amount_santim = etb_to_santim(body.amount)
     except ValueError as exc:
@@ -520,6 +518,40 @@ def create_repayment(
         ],
         customerOutstandingEtb=santim_to_etb(result.total_customer_outstanding_santim),
     )
+
+
+@router.post("/credits/repayments", response_model=RepaymentOut)
+def create_repayment(
+    body: RepaymentIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Record an in-person customer credit repayment.
+    Applies payment across open invoices in FIFO order and updates customer balance.
+    """
+    if not body.shopId:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="shopId is required")
+    return _execute_repayment(session, principal, shop_id_raw=body.shopId, body=body)
+
+
+@router.post("/credits/{shop_id}/repayments", response_model=RepaymentOut)
+def create_repayment_for_customer(
+    shop_id: str,
+    body: RepaymentIn,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """
+    Record an in-person customer credit repayment scoped by customer/shop path ID.
+    Applies payment across open invoices in FIFO order and updates customer balance.
+    """
+    if body.shopId is not None and body.shopId != shop_id:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="shopId mismatch between path parameter and request body",
+        )
+    return _execute_repayment(session, principal, shop_id_raw=shop_id, body=body)
 
 
 @router.get("/credits/{shop_id}/insights", response_model=CreditInsightsOut)
@@ -1086,10 +1118,8 @@ def verify_digital_payment_endpoint(
         session.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     except InvalidReceiptError as exc:
-        session.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except PaymentLineNotFoundError as exc:
-        session.rollback()
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
 
     return DigitalVerifyOut(

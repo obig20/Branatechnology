@@ -17,7 +17,7 @@ from __future__ import annotations
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Sequence
 
 from sqlalchemy import func, select
@@ -277,7 +277,7 @@ def execute_pos_checkout(
         retailer_id=retailer.id,
         amount_santim=cart_total_santim,
         issued_date=today_date,
-        due_date=today_date if tender_summary.credit_santim == 0 else today_date.replace(day=min(today_date.day + 7, 28)),
+        due_date=today_date if tender_summary.credit_santim == 0 else today_date + timedelta(days=7),
         state=inv_state,
         created_at=now_utc,
         created_by=user_id,

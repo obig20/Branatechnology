@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, PaymentState
@@ -154,15 +154,18 @@ def get_daily_close_preview(
 
     gross_sales_santim = sum(inv.amount_santim for inv in invoices)
 
-    # Total non-credit payments matched against these invoices
+    # Total non-credit immediate payments matched against today's invoices (exclude same-day REPAY-% credit repayments)
     inv_ids = [inv.id for inv in invoices]
     matched_today_on_invoices = 0
     if inv_ids:
         matches = session.execute(
-            select(func.coalesce(func.sum(PaymentMatch.matched_santim), 0)).where(
+            select(func.coalesce(func.sum(PaymentMatch.matched_santim), 0))
+            .join(PaymentLine, PaymentLine.id == PaymentMatch.payment_line_id)
+            .where(
                 PaymentMatch.tenant_id == tenant_id,
                 PaymentMatch.invoice_id.in_(inv_ids),
                 PaymentMatch.state == MatchState.CONFIRMED.value,
+                or_(PaymentLine.source_ref.is_(None), ~PaymentLine.source_ref.like("REPAY-%")),
             )
         ).scalar_one()
         matched_today_on_invoices = int(matches)
