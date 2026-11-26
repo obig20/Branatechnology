@@ -1,7 +1,7 @@
 # Daily Close — Production Launch & Deployment Runbook (Ubuntu 24.04 LTS)
 
 Target Infrastructure: Ubuntu 24.04 LTS VPS (Ethio Telecom Telecloud or sovereign Ethiopian Linux host)  
-Architecture: Docker Compose single-node production stack ([`docker-compose.prod.yml`](docker-compose.prod.yml)) + Nginx TLS/reverse proxy ([`deploy/nginx.prod.conf`](deploy/nginx.prod.conf)) + compiled offline-first PWA (`daily-close-pwa/dist/`).
+Architecture: Docker Compose single-node production stack ([`docker-compose.prod.yml`](docker-compose.prod.yml)) + Nginx TLS/reverse proxy ([`deploy/nginx.prod.conf`](deploy/nginx.prod.conf)) + lightweight bilingual landing site (`landing-page/`) + compiled offline-first PWA (`daily-close-pwa/dist/`).
 
 ---
 
@@ -130,6 +130,14 @@ echo '0 3 1,15 * * root certbot renew --quiet --deploy-hook "cd /opt/daily-close
   sudo tee /etc/cron.d/dailyclose-certbot > /dev/null
 ```
 
+### Landing Page Domain, Subdomain & CTA Link Configuration
+
+By default, [`deploy/nginx.prod.conf`](deploy/nginx.prod.conf) mounts `./landing-page` and serves it at `/`, while the offline PWA (`./daily-close-pwa/dist`) is served at `/app/` (and also at `/` when accessed via an `app.*` subdomain such as `app.dailyclose.et`).
+
+- **Single-domain mode (default):** `https://${DOMAIN}/` loads the landing page and `https://${DOMAIN}/app/` loads the PWA. No extra DNS or TLS SAN is required.
+- **Dedicated `app.` subdomain mode (optional):** Point an `A` record for `app.${DOMAIN}` to the VPS, include `-d "app.${DOMAIN}"` in the `certbot certonly` command above, add `"https://app.${DOMAIN}"` to `CORS_ALLOWED_ORIGINS` in `.env.production`, and set `<meta name="dc-app-url" content="https://app.${DOMAIN}/" />` in [`landing-page/index.html`](landing-page/index.html).
+- **CTA & Support Placeholders:** Before launch, update the four `<meta name="dc-*">` tags near the top of [`landing-page/index.html`](landing-page/index.html) (`dc-app-url`, `dc-whatsapp-number`, `dc-support-phone`, `dc-support-email`) and the matching fallback `href` attributes on the CTAs (`data-cta="open-app"`, `data-cta="create-account"`, `data-cta="whatsapp-demo"`). Reload Nginx or re-mount `./landing-page` (no Node rebuild required).
+
 ---
 
 ## 5. Launch Production Stack
@@ -159,8 +167,9 @@ curl -sI "http://${DOMAIN}/health" | head -n 5
 # 2. Confirm HTTPS health & strict transport security headers
 curl -sD - "https://${DOMAIN}/health"
 
-# 3. Confirm PWA index serves with no-store cache headers
+# 3. Confirm landing page (`/`) and PWA shell (`/app/`) cache headers
 curl -sI "https://${DOMAIN}/" | grep -i cache-control
+curl -sI "https://${DOMAIN}/app/" | grep -i cache-control
 
 # 4. Run manual backup + scratch-DB restore & RLS verification drill
 docker exec dailyclose_prod_backup bash -c "bash /app/scripts/backup_db.sh && bash /app/scripts/restore_verify.sh"

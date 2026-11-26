@@ -149,6 +149,7 @@ services:
     volumes:
       - ./deploy/nginx.prod.conf:/etc/nginx/nginx.conf:ro
       - ${PWA_DIST_DIR:-./daily-close-pwa/dist}:/usr/share/nginx/html:ro
+      - ${LANDING_PAGE_DIR:-./landing-page}:/usr/share/nginx/landing:ro
       - ${TLS_CERT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
       - certbot_webroot:/var/www/certbot:ro
     healthcheck:

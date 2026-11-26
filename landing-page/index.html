@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c705b" />
+    <meta name="color-scheme" content="light" />
+    <meta
+      name="description"
+      content="Stop fake Telebirr/CBE screenshots, missing cash, and lost credit. Offline-first Android POS, defter credit ledger, and daily cash close for Ethiopian shops."
+    />
+    <!-- Deployment CTA & Contact Configuration (override here or via Nginx/sed per environment) -->
+    <meta name="dc-app-url" content="/app/" />
+    <meta name="dc-whatsapp-number" content="251911000000" />
+    <meta name="dc-support-phone" content="+251 911 000 000" />
+    <meta name="dc-support-email" content="support@dailyclose.et" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230c705b'/%3E%3Cpath d='M15 20h34v7H15zm0 11h24v7H15zm0 11h17v7H15z' fill='%23fff'/%3E%3Ccircle cx='46' cy='43' r='8' fill='%23f4b942'/%3E%3Cpath d='m42 43 3 3 5-6' fill='none' stroke='%230c705b' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <title>Daily Close — Stop Fake Screenshots, Missing Cash, and Lost Credit</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content" data-i18n="skip">Skip to content</a>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top" aria-label="Daily Close">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="32" height="32">
+              <rect width="64" height="64" rx="16" fill="#0c705b" />
+              <path d="M15 20h34v7H15zm0 11h24v7H15zm0 11h17v7H15z" fill="#fff" />
+              <circle cx="46" cy="43" r="8" fill="#f4b942" />
+              <path d="m42 43 3 3 5-6" fill="none" stroke="#0c705b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>Daily Close</strong>
+            <small data-i18n="brandTag">Shop Control · Ethiopia</small>
+          </span>
+        </a>
+
+        <div class="topbar-controls">
+          <div class="lang-switch" role="group" aria-label="Language selector">
+            <button type="button" class="lang-btn is-active" data-set-lang="en" aria-pressed="true">English</button>
+            <button type="button" class="lang-btn" data-set-lang="am" aria-pressed="false">አማርኛ</button>
+          </div>
+          <a class="btn btn-nav" data-cta="open-app" href="/app/" data-i18n="navOpenApp">Open App</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="hero" id="top">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <span class="pill" data-i18n="heroBadge">Offline-First Android POS &amp; Ledger · Ethiopia</span>
+            <h1 data-i18n="heroHeadline">Stop Fake Screenshots, Missing Cash, and Lost Credit.</h1>
+            <p class="hero-sub" data-i18n="heroSub">
+              Built for Ethiopian retail and wholesale owners. Control POS sales, Telebirr &amp; CBE payment verification, customer credit (defter), inventory, and end-of-day cash closing from one offline-first Android app.
+            </p>
+
+            <div class="cta-group">
+              <a class="btn btn-primary" data-cta="open-app" href="/app/">
+                <span data-i18n="ctaOpenApp">Open App</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <a class="btn btn-secondary" data-cta="create-account" href="/app/?mode=register" data-i18n="ctaCreateShop">
+                Create Free Shop Account
+              </a>
+              <a
+                class="btn btn-whatsapp"
+                data-cta="whatsapp-demo"
+                href="https://wa.me/251911000000?text=Hello%20Daily%20Close%20%2F%20%E1%88%B0%E1%88%8B%E1%88%9D%20Daily%20Close%20%E2%80%94%20I%20would%20like%20to%20book%20a%20free%20shop%20demo."
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="ctaWhatsapp"
+              >
+                Book Free Shop Demo (WhatsApp)
+              </a>
+            </div>
+
+            <p class="hero-proof" data-i18n="heroProof">
+              &lt; 1s on 3G · No heavy Play Store download · Works through power &amp; network outages
+            </p>
+          </div>
+
+          <aside class="hero-card" aria-label="Daily Close evening summary preview">
+            <div class="card-head">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-i18n="previewStatus">Evening Drawer Ready · 100% Verified</span>
+            </div>
+            <div class="formula-box">
+              <span class="formula-label" data-i18n="formulaLabel">Expected Drawer Cash</span>
+              <strong class="formula-amount">14,250.00 ETB</strong>
+              <p class="formula-eq" data-i18n="formulaEq">Sales (12,400) + Repayments (3,200) − Expenses (1,350)</p>
+            </div>
+            <ul class="mini-checks">
+              <li>
+                <span class="badge-ok">L2</span>
+                <span data-i18n="check1">Telebirr 127 &amp; CBE SMS matched · 0 fake slips</span>
+              </li>
+              <li>
+                <span class="badge-ok">OFFLINE</span>
+                <span data-i18n="check2">IndexedDB POS queue synced · 0 lost sales</span>
+              </li>
+              <li>
+                <span class="badge-ok">DEFTER</span>
+                <span data-i18n="check3">Credit limits enforced · Bilingual WhatsApp receipts</span>
+              </li>
+            </ul>
+          </aside>
+        </div>
+      </section>
+
+      <section class="section" id="pillars" aria-labelledby="pillars-title">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="pillarsEyebrow">BUILT FOR REAL SHOP RISKS</span>
+            <h2 id="pillars-title" data-i18n="pillarsTitle">How Daily Close Protects Your Shop</h2>
+            <p class="section-sub" data-i18n="pillarsSub">
+              Tap any pillar to inspect how Daily Close verifies every transfer, offline sale, customer credit balance, and closing drawer count.
+            </p>
+          </div>
+
+          <div class="pillars-layout">
+            <div class="pillars-grid" role="tablist" aria-label="Daily Close protection pillars">
+              <button type="button" class="pillar-card is-active" role="tab" aria-selected="true" aria-controls="pillar-inspector" data-pillar="verify">
+                <span class="pillar-num">01</span>
+                <h3 data-i18n="p1Title">Anti-Fake Telebirr &amp; CBE Verification</h3>
+                <p data-i18n="p1Body">QR receipt check + 127/CBE SMS-to-sale sync that blocks duplicate and reused transfer screenshots.</p>
+              </button>
+
+              <button type="button" class="pillar-card" role="tab" aria-selected="false" aria-controls="pillar-inspector" data-pillar="offline">
+                <span class="pillar-num">02</span>
+                <h3 data-i18n="p2Title">100% Offline-First Android POS &amp; Camera Scanner</h3>
+                <p data-i18n="p2Body">Works through internet and power outages, syncing automatically when mobile signal returns.</p>
+              </button>
+
+              <button type="button" class="pillar-card" role="tab" aria-selected="false" aria-controls="pillar-inspector" data-pillar="credit">
+                <span class="pillar-num">03</span>
+                <h3 data-i18n="p3Title">Smart Customer Credit (Defter) &amp; WhatsApp Receipts</h3>
+                <p data-i18n="p3Body">Custom ETB credit limits per customer + instant bilingual balance receipts and confirmation links.</p>
+              </button>
+
+              <button type="button" class="pillar-card" role="tab" aria-selected="false" aria-controls="pillar-inspector" data-pillar="close">
+                <span class="pillar-num">04</span>
+                <h3 data-i18n="p4Title">End-of-Day Daily Close &amp; Profit Briefing</h3>
+                <p data-i18n="p4Body">Cash drawer reconciliation (Sales + Repayments − Expenses = Expected Cash) + daily margin &amp; restock insights.</p>
+              </button>
+            </div>
+
+            <div class="inspector" id="pillar-inspector" role="tabpanel" aria-live="polite">
+              <div class="inspector-top">
+                <span class="inspector-tag" id="inspector-tag">PILLAR 01 · PAYMENT GUARD</span>
+                <h3 id="inspector-title">Anti-Fake Telebirr &amp; CBE Verification</h3>
+              </div>
+              <p class="inspector-desc" id="inspector-desc">
+                Screenshots alone never mark an invoice paid. Daily Close parses official 127 Telebirr &amp; CBE SMS alerts or QR receipt IDs, detects duplicate transaction references immediately, and matches exact ETB santim amounts.
+              </p>
+              <div class="inspector-rows" id="inspector-rows"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="onboarding" aria-labelledby="onboarding-title">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="stepsEyebrow">ZERO COMPLEX SETUP</span>
+            <h2 id="onboarding-title" data-i18n="stepsTitle">Start in 5 Minutes</h2>
+          </div>
+
+          <ol class="steps-grid">
+            <li class="step-card">
+              <span class="step-badge">1</span>
+              <h3 data-i18n="s1Title">Open on Android Chrome &amp; Tap Install App</h3>
+              <p data-i18n="s1Body">No heavy Play Store download required. Installs straight to your home screen in seconds on 3G.</p>
+            </li>
+            <li class="step-card">
+              <span class="step-badge">2</span>
+              <h3 data-i18n="s2Title">Scan Products &amp; Set Credit Limits</h3>
+              <p data-i18n="s2Body">Scan your existing products with the phone camera and set custom ETB credit limits per customer.</p>
+            </li>
+            <li class="step-card">
+              <span class="step-badge">3</span>
+              <h3 data-i18n="s3Title">Close Your Cash Drawer With Confidence</h3>
+              <p data-i18n="s3Body">Reconcile expected cash, Telebirr/CBE transfers, and daily profit &amp; restock alerts every evening.</p>
+            </li>
+          </ol>
+
+          <div class="bottom-cta">
+            <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register" data-i18n="ctaCreateShop">
+              Create Free Shop Account
+            </a>
+            <a
+              class="btn btn-whatsapp"
+              data-cta="whatsapp-demo"
+              href="https://wa.me/251911000000?text=Hello%20Daily%20Close%20%2F%20%E1%88%B0%E1%88%8B%E1%88%9D%20Daily%20Close%20%E2%80%94%20I%20would%20like%20to%20book%20a%20free%20shop%20demo."
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaWhatsapp"
+            >
+              Book Free Shop Demo (WhatsApp)
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-grid">
+        <div class="footer-col">
+          <h4>Daily Close · Birana Technology</h4>
+          <p data-i18n="footerSme">
+            Designed in Addis Ababa for Ethiopian retail &amp; wholesale SMEs — Merkato, Piassa, Bole, and regional trading hubs.
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h4 data-i18n="footerComplianceTitle">Compliance &amp; Transparency</h4>
+          <p data-i18n="footerDataLaw">
+            Aligned with Ethiopian Personal Data Protection Proclamation No. 1321/2024 (explicit merchant consent, strict multi-tenant data isolation, and sovereign Ethiopian hosting support).
+          </p>
+          <p class="mor-note" data-i18n="footerMor">
+            MOR Non-Fiscal Internal Commercial Slip: Daily Close receipts and summaries are internal commercial records for shop control — not an official Ministry of Revenues fiscal tax receipt.
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h4 data-i18n="footerContactTitle">Addis Ababa Partner &amp; Support</h4>
+          <ul class="contact-list">
+            <li>
+              <span data-i18n="footerPhoneLabel">Phone / Telegram:</span>
+              <a id="support-phone-link" href="tel:+251911000000">+251 911 000 000</a>
+            </li>
+            <li>
+              <span data-i18n="footerEmailLabel">Support Email:</span>
+              <a id="support-email-link" href="mailto:support@dailyclose.et">support@dailyclose.et</a>
+            </li>
+            <li data-i18n="footerAddress">Addis Ababa, Ethiopia · Mon–Sat 08:30–18:30 EAT</li>
+          </ul>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>

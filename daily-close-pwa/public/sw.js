@@ -1,5 +1,7 @@
-const CACHE = 'daily-close-shell-v3';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon.svg'];
+const CACHE = 'daily-close-shell-v4';
+const scopePath = new URL(self.registration.scope).pathname;
+const basePath = scopePath.endsWith('/') ? scopePath : `${scopePath}/`;
+const SHELL = [basePath, `${basePath}index.html`, `${basePath}manifest.webmanifest`, '/icons/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -46,11 +48,11 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       caches.open(CACHE).then(async (cache) => {
-        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+        const cached = (await cache.match(`${basePath}index.html`)) || (await cache.match(basePath));
         const networkUpdate = fetch(request)
           .then((response) => {
             if (response && response.ok) {
-              void cache.put('/index.html', response.clone());
+              void cache.put(`${basePath}index.html`, response.clone());
             }
             return response;
           })
@@ -68,11 +70,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   const isShellAsset =
-    url.pathname === '/' ||
-    url.pathname === '/index.html' ||
-    url.pathname.startsWith('/assets/') ||
+    url.pathname === basePath ||
+    url.pathname === `${basePath}index.html` ||
+    url.pathname === `${basePath}manifest.webmanifest` ||
     url.pathname === '/manifest.webmanifest' ||
-    url.pathname.startsWith('/icons/');
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith(`${basePath}assets/`) ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith(`${basePath}icons/`);
   if (!isShellAsset) return;
 
   event.respondWith(
@@ -86,7 +91,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match('/index.html') || caches.match('/'));
+        .catch(() => caches.match(`${basePath}index.html`) || caches.match(basePath));
     }),
   );
 });

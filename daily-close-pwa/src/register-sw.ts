@@ -28,8 +28,11 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
       });
     });
 
+    const swPath = window.location.pathname === '/app' || window.location.pathname.startsWith('/app/')
+      ? '/app/sw.js'
+      : '/sw.js';
     navigator.serviceWorker
-      .register('/sw.js')
+      .register(swPath)
       .then((reg) => {
         if (reg.waiting && hadController) {
           notifyUpdateReady(reg);

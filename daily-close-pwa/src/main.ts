@@ -193,7 +193,11 @@ if (!app) throw new Error('Daily Close could not find its app root.');
 function readLanguage(): Language {
   try { return localStorage.getItem('dailyclose-lang') === 'am' ? 'am' : 'en'; } catch { return 'en'; }
 }
-const currentRoute = () => location.hash ? location.hash.slice(1) : location.pathname !== '/' ? location.pathname : '/';
+const normalizePath = (rawPath: string) => {
+  if (rawPath === '/app' || rawPath === '/app/') return '/';
+  return rawPath.startsWith('/app/') ? rawPath.slice(4) || '/' : rawPath || '/';
+};
+const currentRoute = () => (location.hash ? location.hash.slice(1) : normalizePath(location.pathname));
 const state: { lang: Language; route: string; dashboard: Dashboard | null; shops: Shop[]; reviews: ReviewItem[]; balance: Balance | null; user: AuthUser | null } = {
   lang: readLanguage(), route: currentRoute(), dashboard: null, shops: [], reviews: [], balance: null, user: api.getStoredUser(),
 };
@@ -2592,10 +2596,25 @@ async function balanceAction(token: string, action: 'confirm' | 'dispute') {
 // ---------------------------------------------------------------------------
 // Router – public balance routes bypass auth entirely
 // ---------------------------------------------------------------------------
+let initialAuthMode: 'signin' | 'register' =
+  new URLSearchParams(window.location.search).get('mode') === 'register' || currentRoute() === '/register'
+    ? 'register'
+    : 'signin';
+
 function render() {
   if (state.route.startsWith('/shop/')) return void renderShopBalance();
   // Live mode: require login for all protected views
-  if (!api.isAuthenticated()) return void renderLogin();
+  if (!api.isAuthenticated()) {
+    const mode = initialAuthMode;
+    initialAuthMode = 'signin';
+    if (new URLSearchParams(window.location.search).get('mode') === 'register') {
+      const cleaned = new URLSearchParams(window.location.search);
+      cleaned.delete('mode');
+      const qs = cleaned.toString();
+      window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash);
+    }
+    return void renderLogin(mode);
+  }
   if (state.route === '/add-sale') return void renderAddSale();
   if (state.route === '/pos') return void renderPOS();
   if (state.route === '/daily-close') return void renderDailyClose();
