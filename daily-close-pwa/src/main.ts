@@ -1,6 +1,7 @@
 import './styles.css';
 import { api, type AuthUser, type Balance, type Dashboard, type Language, type ReviewItem, type Shop, type InventoryKPIs, type ProductItem, type ReplenishmentItem, type RepaymentInput, type CreditInsights, type POSCheckoutInput, type POSProductLookup, type DailyClosePreview, type DailyCloseResult, type DailyCloseSubmitInput, type DailyBriefing, type DigitalLeakageAudit, type DigitalVerifyInput, type DigitalVerifyResponse, type UnverifiedPaymentQueueItem, type SupplierItem, type ReceiveBatchInput, type MarginHealthReport, type MarginCompressionAlert, type BatchHealthAlert, type ExpenseCategory, type ExpenseInput } from './api';
 import './register-sw';
+import { formatBilingualDate, formatEthiopian } from './calendar';
 import {
   addOutboxItem,
   getPendingOutboxItems,
@@ -267,6 +268,7 @@ function shell(content: string, title: string, subtitle = '') {
     <header class="topbar">
       <a class="brand" href="#/" data-route="/" aria-label="${esc(t().brand)} – ${esc(t().backToday)}"><img src="/icons/icon.svg" alt="" width="32" height="32"><span>${esc(t().brand)}</span><span class="mode-pill"><i></i>${api.mode()}</span><button id="sync-pill-btn" class="sync-pill synced" type="button" title="${esc(t().syncNow)}"><i></i><span>${esc(t().syncPillSynced)}</span></button></a>
       <div class="topbar-actions">
+        <div class="eth-calendar-badge" title="${esc(formatBilingualDate(new Date()))}"><span class="eth-cal-icon">📅</span><span class="eth-cal-date">${esc(formatEthiopian(new Date(), state.lang === 'am' ? 'am' : 'en'))}</span></div>
         ${teamBtn}
         <button class="lang-toggle" id="lang-toggle" type="button" aria-label="${esc(t().language)}">${state.lang === 'en' ? 'አማ' : 'EN'}</button>
         ${signOutBtn}
@@ -3530,16 +3532,17 @@ async function renderDailyClose() {
       </section>
     `;
 
+    const ethCloseDate = formatBilingualDate(new Date(preview.shiftDate || Date.now()));
     shell(`
       <section class="intro-card">
-        <span class="eyebrow">${esc(t().closeKicker)}</span>
+        <span class="eyebrow">${esc(t().closeKicker)} · 📅 ${esc(ethCloseDate)}</span>
         <h2>${esc(t().dailyClose)}</h2>
         <p>${esc(t().dailyCloseSub)}</p>
       </section>
       ${summaryCards}
       ${reconciliationSection}
       ${briefingSection}
-    `, t().dailyClose, t().dailyCloseSub);
+    `, t().dailyClose, `${t().dailyCloseSub} · ${ethCloseDate}`);
 
     document.querySelector('#close-record-expense-btn')?.addEventListener('click', () => {
       openRecordExpenseDrawer(() => { renderDailyClose(); });

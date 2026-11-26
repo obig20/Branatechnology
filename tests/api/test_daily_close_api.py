@@ -313,6 +313,9 @@ def test_daily_close_3part_briefing(
     assert res.status_code == 200, res.text
     data = res.json()
 
+    assert "ethiopianDate" in data and "ዓ.ም." in data["ethiopianDate"]
+    assert "ethiopianDateBilingual" in data and today.strftime("%b") in data["ethiopianDateBilingual"]
+
     # Part 1: What Happened Today
     what = data["whatHappened"]
     assert what["shiftDate"] == today.isoformat()

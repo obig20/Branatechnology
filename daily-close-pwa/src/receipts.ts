@@ -7,6 +7,7 @@
  */
 
 import type { POSReceiptResponse, RepaymentReceiptResponse } from './api';
+import { formatReceiptTimestamp } from './calendar';
 
 export type ReceiptLanguage = 'bilingual' | 'am' | 'en';
 export type ReceiptType = 'pos' | 'repayment';
@@ -262,6 +263,7 @@ export function buildPosReceiptOffline(params: {
   isOfflineGenerated?: boolean;
 }): BilingualReceipt {
   const { iso, formatted } = formatEatDateTime(params.createdAt);
+  const receiptTimestamp = formatReceiptTimestamp(iso);
   const receiptNumber = params.receiptNumber || `POS-OFF-${params.idempotencyKey.slice(0, 6).toUpperCase()}`;
   const items: ReceiptLineItem[] = params.items.map((it) => ({
     productId: it.productId,
@@ -313,7 +315,7 @@ export function buildPosReceiptOffline(params: {
     ...metaBi,
     '━━━━━━━━━━━━━━━━━━━━',
     `ደረሰኝ / Receipt: ${receiptNumber}`,
-    `ቀን / Date: ${formatted}`,
+    `ቀን / Date: ${receiptTimestamp}`,
     `ደንበኛ / Customer: ${params.customerName}`,
     '────────────────────',
     'እቃዎች / Items:',
@@ -323,7 +325,7 @@ export function buildPosReceiptOffline(params: {
     ...metaEn,
     '--------------------',
     `Receipt: ${receiptNumber}`,
-    `Date: ${formatted}`,
+    `Date: ${receiptTimestamp}`,
     `Customer: ${params.customerName}`,
     '--------------------',
     'Items:',
@@ -333,7 +335,7 @@ export function buildPosReceiptOffline(params: {
     ...metaAm,
     '━━━━━━━━━━━━━━━━━━━━',
     `የደረሰኝ ቁጥር: ${receiptNumber}`,
-    `ቀን እና ሰዓት: ${formatted}`,
+    `ቀን እና ሰዓት: ${receiptTimestamp}`,
     `ደንበኛ: ${params.customerName}`,
     '────────────────────',
     'የተሸጡ እቃዎች:',
@@ -344,7 +346,7 @@ export function buildPosReceiptOffline(params: {
     ...(params.shopPhone ? [center32(`Tel: ${params.shopPhone}`)] : []),
     '-'.repeat(ESCPOS_MAX_COLS),
     ...fmtPair32('Receipt:', receiptNumber),
-    ...fmtPair32('Date:', formatted),
+    ...fmtPair32('Date:', receiptTimestamp),
     ...fmtPair32('Cust:', sanitizeAscii(params.customerName, 'Customer')),
     '-'.repeat(ESCPOS_MAX_COLS),
   ];
@@ -481,6 +483,7 @@ export function buildRepaymentReceiptOffline(params: {
   isOfflineGenerated?: boolean;
 }): BilingualReceipt {
   const { iso, formatted } = formatEatDateTime(params.createdAt);
+  const receiptTimestamp = formatReceiptTimestamp(iso);
   const idPart = (params.repaymentId || params.idempotencyKey).slice(0, 8).toUpperCase();
   const receiptNumber = params.receiptNumber || `RCP-PAY-${idPart}`;
   const methodLower = params.paymentMethod.trim().toLowerCase();
@@ -503,7 +506,7 @@ export function buildRepaymentReceiptOffline(params: {
     ...metaBi,
     '━━━━━━━━━━━━━━━━━━━━',
     `የብድር ክፍያ ደረሰኝ / Credit Repayment Receipt: ${receiptNumber}`,
-    `ቀን / Date: ${formatted}`,
+    `ቀን / Date: ${receiptTimestamp}`,
     `ደንበኛ / Customer: ${params.customerName}`,
     '────────────────────',
     `ቀዳሚ ዕዳ / Previous Balance: ${prevStr} ETB`,
@@ -523,7 +526,7 @@ export function buildRepaymentReceiptOffline(params: {
     ...metaEn,
     '--------------------',
     `Credit Repayment Receipt: ${receiptNumber}`,
-    `Date: ${formatted}`,
+    `Date: ${receiptTimestamp}`,
     `Customer: ${params.customerName}`,
     '--------------------',
     `Previous Balance: ${prevStr} ETB`,
@@ -543,7 +546,7 @@ export function buildRepaymentReceiptOffline(params: {
     ...metaAm,
     '━━━━━━━━━━━━━━━━━━━━',
     `የብድር ክፍያ ደረሰኝ: ${receiptNumber}`,
-    `ቀን እና ሰዓት: ${formatted}`,
+    `ቀን እና ሰዓት: ${receiptTimestamp}`,
     `ደንበኛ: ${params.customerName}`,
     '────────────────────',
     `ቀዳሚ ዕዳ: ${prevStr} ብር`,
@@ -565,7 +568,7 @@ export function buildRepaymentReceiptOffline(params: {
     '-'.repeat(ESCPOS_MAX_COLS),
     center32('CREDIT REPAYMENT RECEIPT'),
     ...fmtPair32('Receipt:', receiptNumber),
-    ...fmtPair32('Date:', formatted),
+    ...fmtPair32('Date:', receiptTimestamp),
     ...fmtPair32('Cust:', sanitizeAscii(params.customerName, 'Customer')),
     '-'.repeat(ESCPOS_MAX_COLS),
     ...fmtPair32('Prev Balance:', `${prevStr} ETB`),

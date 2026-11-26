@@ -446,6 +446,8 @@ class DailyBriefingWhatToDoTomorrowOut(BaseModel):
 
 class DailyBriefingOut(BaseModel):
     shiftDate: str
+    ethiopianDate: str | None = None
+    ethiopianDateBilingual: str | None = None
     whatHappened: DailyBriefingWhatHappenedOut
     whyItHappened: DailyBriefingWhyItHappenedOut
     whatToDoTomorrow: DailyBriefingWhatToDoTomorrowOut

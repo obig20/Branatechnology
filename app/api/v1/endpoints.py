@@ -1536,6 +1536,8 @@ def get_daily_close_briefing_endpoint(
 
     return DailyBriefingOut(
         shiftDate=briefing.shift_date.isoformat(),
+        ethiopianDate=briefing.ethiopian_date_am,
+        ethiopianDateBilingual=briefing.ethiopian_date_bilingual,
         whatHappened=DailyBriefingWhatHappenedOut(
             shiftDate=briefing.what_happened.shift_date.isoformat(),
             grossSalesEtb=briefing.what_happened.gross_sales_etb,
