@@ -322,6 +322,7 @@ class TestTenantIsolationAndAuthAttacks:
             ({"secret_key": "twenty_chars_secret!"}, "SECRET_KEY must be at least 32 characters in production"),
             ({"debug": True}, "Debug enabled not allowed in production"),
             ({"database_url": "postgresql+psycopg://app:postgres@db:5432/dailyclose"}, "Default/weak DB password"),
+            ({"database_url": "postgresql+psycopg://app:testpass@db:5432/dailyclose"}, "Default/weak DB password"),
             ({"database_url": "postgresql+psycopg://app:REPLACE_WITH_PW@db:5432/dailyclose"}, "Placeholder password"),
             ({"cors_allowed_origins": ["*"]}, "explicit origins"),
         ],
