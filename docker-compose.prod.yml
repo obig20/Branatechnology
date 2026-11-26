@@ -63,10 +63,10 @@ services:
       - -c
       - |
         alembic upgrade head && \
-        python -c "import os, psycopg; \
+        python -c "import os, psycopg; from psycopg import sql; \
         conn = psycopg.connect(os.environ['DATABASE_URL'].replace('+psycopg',''), autocommit=True); \
-        conn.execute('ALTER ROLE app WITH LOGIN PASSWORD %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', (os.environ['DB_PASSWORD'],)); \
-        conn.execute('ALTER ROLE backup_role WITH LOGIN PASSWORD %s BYPASSRLS', (os.environ['BACKUP_DB_PASSWORD'],)); \
+        conn.execute(sql.SQL('ALTER ROLE app WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS').format(sql.Literal(os.environ['DB_PASSWORD']))); \
+        conn.execute(sql.SQL('ALTER ROLE backup_role WITH LOGIN PASSWORD {} BYPASSRLS').format(sql.Literal(os.environ['BACKUP_DB_PASSWORD']))); \
         conn.execute('GRANT SELECT ON ALL TABLES IN SCHEMA public TO backup_role'); \
         conn.execute('GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO backup_role'); \
         conn.close()"
