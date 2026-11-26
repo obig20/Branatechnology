@@ -321,6 +321,9 @@ class TestTenantIsolationAndAuthAttacks:
             ({"secret_key": "insecure-default-secret-key-32-chars!"}, "Default SECRET_KEY not allowed"),
             ({"secret_key": "twenty_chars_secret!"}, "SECRET_KEY must be at least 32 characters in production"),
             ({"debug": True}, "Debug enabled not allowed in production"),
+            ({"database_url": "postgresql+psycopg://app:postgres@db:5432/dailyclose"}, "Default/weak DB password"),
+            ({"database_url": "postgresql+psycopg://app:REPLACE_WITH_PW@db:5432/dailyclose"}, "Placeholder password"),
+            ({"cors_allowed_origins": ["*"]}, "explicit origins"),
         ],
     )
     def test_task_15_production_settings_validation_failures(self, invalid_kwargs, expected_err):
@@ -346,6 +349,14 @@ class TestTenantIsolationAndAuthAttacks:
             log_level="INFO",
         )
         assert s.app_env == "production"
+
+    def test_environment_env_var_triggers_production_hardening(self, monkeypatch):
+        """ENVIRONMENT=production triggers the same fail-fast startup guards as APP_ENV=production."""
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("SECRET_KEY", "default")
+        monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+        with pytest.raises(ValueError):
+            Settings()
 
     # -----------------------------------------------------------------------
     # Task 17: Public Route Allowlist & Retailer Session Cookie Isolation

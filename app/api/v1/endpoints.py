@@ -100,7 +100,7 @@ from app.api.v1.schemas import (
 from app.channels.web.routes import _get_client_ip
 from app.kernel.db import get_session
 from app.kernel.events import append_event
-from app.kernel.auth import AuthError, hash_password, normalize_identifier
+from app.kernel.auth import AuthError, hash_password, normalize_identifier, validate_signup_password_strength
 from app.kernel.models import Product, Retailer, RetailerConfirmationToken, StockLevel, Supplier, User
 from app.reports.aging import generate_aging_report
 from app.kernel.persistent_rate_limit import RateLimitExceededError, check_persistent_rate_limit
@@ -403,8 +403,9 @@ def create_team_member(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="An account with this email or phone already exists.")
 
     try:
+        validate_signup_password_strength(body.password)
         pwd_hash = hash_password(body.password)
-    except AuthError as exc:
+    except (AuthError, ValueError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
     is_email = "@" in normalized

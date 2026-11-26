@@ -34,6 +34,7 @@ from app.kernel.auth import (
     hash_password,
     normalize_identifier,
     terminate_session,
+    validate_signup_password_strength,
     verify_password,
 )
 from app.kernel.db import get_session
@@ -52,6 +53,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 _LOGIN_MAX_REQUESTS = 10
 _LOGIN_WINDOW_SECONDS = 60
+_REGISTER_MAX_REQUESTS = 5
+_REGISTER_WINDOW_SECONDS = 3600
 
 
 def _user_out(user: User, tenant_name: str) -> UserOut:
@@ -271,13 +274,20 @@ async def register_shop(
         check_persistent_rate_limit(
             session,
             key=f"register:ip:{client_ip}",
-            max_requests=_LOGIN_MAX_REQUESTS,
-            window_seconds=_LOGIN_WINDOW_SECONDS,
+            max_requests=_REGISTER_MAX_REQUESTS,
+            window_seconds=_REGISTER_WINDOW_SECONDS,
         )
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many registration attempts. Please wait a minute and try again.",
+            detail="Too many registration attempts. Please try again later.",
+            headers={"Retry-After": str(_REGISTER_WINDOW_SECONDS)},
+        )
+
+    if body.termsAccepted is False:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Consent to the Terms and Ethiopian Data Protection Notice (Proclamation No. 1321/2024) is required.",
         )
 
     shop_name = body.shopName.strip()
@@ -311,11 +321,21 @@ async def register_shop(
         )
 
     try:
+        validate_signup_password_strength(body.password)
         pwd_hash = hash_password(body.password)
-    except AuthError as exc:
+    except (AuthError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
     now_utc = datetime.now(timezone.utc)
+    terms_accepted_at_utc = now_utc.isoformat()
+    if body.termsAcceptedAt and body.termsAcceptedAt.strip():
+        try:
+            parsed_ts = datetime.fromisoformat(body.termsAcceptedAt.strip().replace("Z", "+00:00"))
+            if parsed_ts.tzinfo is None:
+                parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+            terms_accepted_at_utc = parsed_ts.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            terms_accepted_at_utc = now_utc.isoformat()
     tenant = Tenant(
         id=uuid.uuid4(),
         name=shop_name,
@@ -356,11 +376,15 @@ async def register_shop(
     append_event(
         session,
         tenant_id=tenant.id,
-        event_type="tenant.registered",
+        event_type="shop.registered",
         aggregate_type="tenant",
         aggregate_id=tenant.id,
         actor_id=owner.id,
-        payload={"shop_name": shop_name, "owner_identifier": normalized},
+        payload={
+            "shop_name": shop_name,
+            "owner_identifier": normalized,
+            "terms_accepted_at": terms_accepted_at_utc,
+        },
     )
 
     _session, raw_token = create_user_session(

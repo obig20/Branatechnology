@@ -1196,6 +1196,8 @@ export const api = {
     password: string;
     telebirrAccount?: string;
     cbeAccount?: string;
+    termsAccepted: boolean;
+    termsAcceptedAt: string;
   }): Promise<LoginResponse> {
     const url = `${config.baseUrl}${routes.authRegisterShop}`;
     let response: Response;

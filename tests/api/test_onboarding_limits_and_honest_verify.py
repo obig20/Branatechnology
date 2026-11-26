@@ -18,10 +18,12 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.kernel.digital_verification import ExternalReceiptCheckResult
-from app.kernel.models import User
+from app.kernel.models import Event, User
+from app.kernel.tenant import set_tenant
 from tests.conftest import authenticate_client
 
 
@@ -256,3 +258,90 @@ def test_honest_verification_tiers_and_receiver_guard(
     )
     assert r_mismatch.status_code == 422
     assert "does not match" in r_mismatch.json()["detail"]
+
+
+def test_registration_consent_password_strength_and_rate_limit(
+    client: TestClient,
+    db_session: Session,
+):
+    # 1. Valid registration records shop.registered with terms_accepted_at UTC timestamp (req 1/5)
+    accepted_ts = "2026-11-26T10:15:30+00:00"
+    r_ok = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shopName": "Hardened Mart",
+            "ownerName": "Dawit Bekele",
+            "identifier": "hardened.owner@shop.et",
+            "password": "HardenedPass2026!",
+            "termsAccepted": True,
+            "termsAcceptedAt": accepted_ts,
+        },
+    )
+    assert r_ok.status_code == 201, r_ok.text
+    reg_data = r_ok.json()
+    tenant_id = uuid.UUID(reg_data["user"]["tenantId"])
+    owner_headers = {"Authorization": f"Bearer {reg_data['token']}"}
+
+    set_tenant(db_session, tenant_id)
+    reg_ev = db_session.execute(
+        select(Event).where(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "shop.registered",
+        )
+    ).scalar_one_or_none()
+    assert reg_ev is not None
+    assert reg_ev.payload["terms_accepted_at"] == accepted_ts
+
+    # 2. Missing Data Protection consent -> 422 (req 2/5)
+    r_no_consent = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shopName": "Consent Test Mart",
+            "ownerName": "Almaz Tadesse",
+            "identifier": "0911665544",
+            "password": "ValidPassword2026!",
+            "termsAccepted": False,
+        },
+    )
+    assert r_no_consent.status_code == 422
+    assert "1321/2024" in r_no_consent.json()["detail"]
+
+    # 3. Weak passwords rejected on register-shop (req 3-5/5)
+    for bad_pwd in ("short", "alllowercase12", "NoDigitsPassword"):
+        r_weak = client.post(
+            "/api/v1/auth/register-shop",
+            json={
+                "shopName": "Weak Pass Shop",
+                "ownerName": "Test Owner",
+                "identifier": "weak.test@shop.et",
+                "password": bad_pwd,
+                "termsAccepted": True,
+            },
+        )
+        assert r_weak.status_code == 422, f"Expected 422 for password {bad_pwd!r}, got {r_weak.status_code}"
+
+    # 4. 6th registration attempt from same IP within hour -> 429 Too Many Requests
+    r_limited = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shopName": "Spam Shop 6",
+            "ownerName": "Spammer",
+            "identifier": "spam6@shop.et",
+            "password": "HardenedPass2026!",
+            "termsAccepted": True,
+        },
+    )
+    assert r_limited.status_code == 429
+
+    # 5. Weak password rejected on /api/v1/team/members
+    r_team_weak = client.post(
+        "/api/v1/team/members",
+        headers=owner_headers,
+        json={
+            "displayName": "Weak Cashier",
+            "identifier": "weak.cashier@shop.et",
+            "password": "lowercaseonly1",
+            "role": "cashier",
+        },
+    )
+    assert r_team_weak.status_code == 422

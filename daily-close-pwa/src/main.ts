@@ -364,7 +364,7 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
             <input id="reg-owner-name" name="ownerName" type="text" required placeholder="e.g. Abebe Kebede">
             <label for="reg-identifier">${esc(t().identifier)}</label>
             <input id="reg-identifier" name="identifier" type="text" required placeholder="0911... or owner@shop.et">
-            <label for="login-password">${esc(t().password)} (min 10 chars)</label>
+            <label for="login-password">${esc(t().password)} (${state.lang === 'am' ? 'ቢያንስ 10 ፊደላት፤ አቢይ/ንኡስ ፊደል እና ቁጥር' : 'min 10 chars, upper/lower/number'})</label>
             <div class="password-field">
               <input id="login-password" name="password" type="password" autocomplete="new-password" required placeholder="••••••••••">
               <button class="password-toggle" id="toggle-password-visibility" type="button" aria-label="${showLbl}">${showLbl}</button>
@@ -373,6 +373,14 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
             <input id="reg-telebirr" name="telebirrAccount" type="text" placeholder="0911...">
             <label for="reg-cbe">${state.lang === 'am' ? 'የሲቢኢ ሂሳብ ቁጥር (አማራጭ)' : 'CBE Account # (optional)'}</label>
             <input id="reg-cbe" name="cbeAccount" type="text" placeholder="1000...">
+            <label class="consent-checkbox" for="reg-consent" style="display:flex;align-items:flex-start;gap:10px;margin:12px 0;font-size:13px;line-height:1.4;cursor:pointer;">
+              <input id="reg-consent" name="termsAccepted" type="checkbox" required style="width:auto;margin-top:3px;flex-shrink:0;">
+              <span>${
+                state.lang === 'am'
+                  ? 'የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን አንብቤ ተስማምቻለሁ። / I agree to the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024).'
+                  : 'I agree to the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024). / የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን ተስማምቻለሁ።'
+              }</span>
+            </label>
             <p class="form-feedback" id="login-feedback" role="alert" aria-live="assertive"></p>
             <button class="button primary full" id="register-submit" type="submit">${createShopTabLbl} ${icon('arrow')}</button>
           </form>
@@ -410,9 +418,19 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
     const password = String(data.get('password') || '');
     const telebirrAccount = String(data.get('telebirrAccount') || '').trim();
     const cbeAccount = String(data.get('cbeAccount') || '').trim();
+    const consentEl = document.querySelector<HTMLInputElement>('#reg-consent');
     const feedback = document.querySelector<HTMLElement>('#login-feedback');
     const submit = document.querySelector<HTMLButtonElement>('#register-submit');
     if (!shopName || !ownerName || !identifier || !password) return;
+    if (!consentEl?.checked) {
+      if (feedback) {
+        feedback.textContent =
+          state.lang === 'am'
+            ? 'ሱቅ ለመመዝገብ የአገልግሎት ውሎችን እና የግል መረጃ ጥበቃ መመሪያን መቀበል አለብዎት።'
+            : 'Please accept the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024) to register.';
+      }
+      return;
+    }
     if (submit) submit.disabled = true;
     if (feedback) feedback.textContent = '';
     try {
@@ -423,6 +441,8 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
         password,
         telebirrAccount: telebirrAccount || undefined,
         cbeAccount: cbeAccount || undefined,
+        termsAccepted: true,
+        termsAcceptedAt: new Date().toISOString(),
       });
       state.user = result.user;
       render();

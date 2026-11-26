@@ -49,6 +49,14 @@ VALID_RECEIPT_LANGUAGES = frozenset({"en", "am", "bilingual"})
 
 ESCPOS_MAX_COLS = 32
 
+NON_FISCAL_DISCLAIMER_EN = "Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt"
+NON_FISCAL_DISCLAIMER_AM = "የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም"
+NON_FISCAL_ESCPOS_LINES = (
+    "Internal Commercial Slip -",
+    "Not an Official MOR Fiscal",
+    "Tax Receipt",
+)
+
 
 class ReceiptNotFoundError(ValueError):
     """Raised when a receipt target does not exist for the current tenant."""
@@ -445,6 +453,8 @@ def _build_pos_texts_and_escpos(
             "━━━━━━━━━━━━━━━━━━━━",
             "እናመሰግናለን! / Thank you!",
             "Powered by Daily Close",
+            NON_FISCAL_DISCLAIMER_AM,
+            NON_FISCAL_DISCLAIMER_EN,
         ]
     )
     en_lines.extend(
@@ -454,6 +464,7 @@ def _build_pos_texts_and_escpos(
             "--------------------",
             "Thank you for your business!",
             "Powered by Daily Close",
+            NON_FISCAL_DISCLAIMER_EN,
         ]
     )
     am_lines.extend(
@@ -463,6 +474,7 @@ def _build_pos_texts_and_escpos(
             "━━━━━━━━━━━━━━━━━━━━",
             "ስለግብይቱ እናመሰግናለን!",
             "Powered by Daily Close",
+            NON_FISCAL_DISCLAIMER_AM,
         ]
     )
     escpos.extend(
@@ -472,6 +484,7 @@ def _build_pos_texts_and_escpos(
             "-" * ESCPOS_MAX_COLS,
             _center_32("Thank you!"),
             _center_32("Powered by Daily Close"),
+            *(_center_32(line) for line in NON_FISCAL_ESCPOS_LINES),
         ]
     )
 
@@ -525,6 +538,8 @@ def _build_repayment_texts_and_escpos(
         "━━━━━━━━━━━━━━━━━━━━",
         "እናመሰግናለን! / Thank you!",
         "Powered by Daily Close",
+        NON_FISCAL_DISCLAIMER_AM,
+        NON_FISCAL_DISCLAIMER_EN,
     ]
     en_lines = [
         shop_name,
@@ -544,6 +559,7 @@ def _build_repayment_texts_and_escpos(
         "--------------------",
         "Thank you for your payment!",
         "Powered by Daily Close",
+        NON_FISCAL_DISCLAIMER_EN,
     ]
     am_lines = [
         f"🧾 {shop_name}",
@@ -563,6 +579,7 @@ def _build_repayment_texts_and_escpos(
         "━━━━━━━━━━━━━━━━━━━━",
         "ስለክፍያው እናመሰግናለን!",
         "Powered by Daily Close",
+        NON_FISCAL_DISCLAIMER_AM,
     ]
 
     escpos: list[str] = [
@@ -584,6 +601,7 @@ def _build_repayment_texts_and_escpos(
         "-" * ESCPOS_MAX_COLS,
         _center_32("Thank you!"),
         _center_32("Powered by Daily Close"),
+        *(_center_32(line) for line in NON_FISCAL_ESCPOS_LINES),
     ]
 
     return "\n".join(bi_lines), "\n".join(am_lines), "\n".join(en_lines), escpos

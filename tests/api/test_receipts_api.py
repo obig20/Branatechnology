@@ -182,6 +182,13 @@ def test_pos_split_tender_receipt_santim_eat_and_bilingual_formatting(
     assert "ጥሬ ገንዘብ" in data["textAm"]
     assert "ቴሌብር" in data["textAm"]
     assert "Credit Added" in data["textEn"]
+    assert "Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt" in data["textEn"]
+    assert "የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም" in data["textAm"]
+    assert "Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt" in data["textBilingual"]
+    assert "የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም" in data["textBilingual"]
+    escpos_joined = " ".join(line.strip() for line in data["escposLines"])
+    assert "Internal Commercial Slip" in escpos_joined
+    assert "Not an Official MOR Fiscal Tax Receipt" in escpos_joined
     assert len(data["escposLines"]) >= 10
     for line in data["escposLines"]:
         assert len(line) <= 32
@@ -267,6 +274,13 @@ def test_credit_repayment_receipt_balances_and_lookups(
     assert "99.99 ETB" in data["textBilingual"]
     assert "ቀዳሚ ዕዳ" in data["textAm"]
     assert "Remaining Balance: 99.99 ETB" in data["textEn"]
+    assert "Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt" in data["textEn"]
+    assert "የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም" in data["textAm"]
+    assert "Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt" in data["textBilingual"]
+    assert "የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም" in data["textBilingual"]
+    escpos_joined = " ".join(line.strip() for line in data["escposLines"])
+    assert "Internal Commercial Slip" in escpos_joined
+    assert "Not an Official MOR Fiscal Tax Receipt" in escpos_joined
 
     for line in data["escposLines"]:
         assert len(line) <= 32

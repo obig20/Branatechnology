@@ -59,12 +59,19 @@ test('buildPosReceiptOffline generates valid bilingual receipt and ESC/POS lines
   assert.equal(receipt.items.length, 1);
   assert.equal(receipt.tenders.length, 2);
 
-  // Check bilingual text contains Ethiopian and Gregorian date
+  // Check bilingual text contains Ethiopian and Gregorian date + MOR non-fiscal compliance label
   const textBi = getReceiptText(receipt, 'bilingual');
   assert.match(textBi, /Bole Fresh Mart/);
   assert.match(textBi, /Harar Coffee 500g/);
   assert.match(textBi, /840\.00 ETB/);
   assert.match(textBi, /ዓ\.ም\./);
+  assert.match(textBi, /Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt/);
+  assert.match(textBi, /የውስጥ የሽያጭ መመዝገቢያ — የግብር \(MOR\) ደረሰኝ አይደለም/);
+  assert.match(getReceiptText(receipt, 'en'), /Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt/);
+  assert.match(getReceiptText(receipt, 'am'), /የውስጥ የሽያጭ መመዝገቢያ — የግብር \(MOR\) ደረሰኝ አይደለም/);
+  const escposJoined = receipt.escposLines.map((l) => l.trim()).join(' ');
+  assert.match(escposJoined, /Internal Commercial Slip/);
+  assert.match(escposJoined, /Not an Official MOR Fiscal Tax Receipt/);
 
   // Check ESC/POS lines are 32 chars wide or pairs
   assert.ok(receipt.escposLines.length > 5);
@@ -96,4 +103,13 @@ test('buildRepaymentReceiptOffline tracks credit balance and payment method', ()
   assert.match(textAm, /የብድር ክፍያ ደረሰኝ/);
   assert.match(textAm, /500\.00 ብር/);
   assert.match(textAm, /1,000\.00 ብር/);
+  assert.match(textAm, /የውስጥ የሽያጭ መመዝገቢያ — የግብር \(MOR\) ደረሰኝ አይደለም/);
+  assert.match(getReceiptText(receipt, 'en'), /Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt/);
+  assert.match(getReceiptText(receipt, 'bilingual'), /Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt/);
+  const escposJoined = receipt.escposLines.map((l) => l.trim()).join(' ');
+  assert.match(escposJoined, /Internal Commercial Slip/);
+  assert.match(escposJoined, /Not an Official MOR Fiscal Tax Receipt/);
+  for (const line of receipt.escposLines) {
+    assert.ok(line.length <= 32, `ESC/POS line too long (${line.length}): "${line}"`);
+  }
 });
