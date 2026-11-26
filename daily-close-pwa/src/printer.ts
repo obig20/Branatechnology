@@ -6,7 +6,7 @@
  * fallback, ESC/POS BLE chunked printing, and mobile print/clipboard fallbacks.
  */
 
-import { type BilingualReceipt, getReceiptText, type ReceiptLanguage } from './receipts';
+import { type BilingualReceipt, getReceiptText, type ReceiptLanguage } from './receipts.ts';
 
 // Minimal Web Bluetooth interfaces for strict TypeScript builds without external deps
 interface BluetoothRemoteGATTCharacteristicLike {

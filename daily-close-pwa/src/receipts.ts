@@ -7,7 +7,7 @@
  */
 
 import type { POSReceiptResponse, RepaymentReceiptResponse } from './api';
-import { formatReceiptTimestamp } from './calendar';
+import { formatReceiptTimestamp } from './calendar.ts';
 
 export type ReceiptLanguage = 'bilingual' | 'am' | 'en';
 export type ReceiptType = 'pos' | 'repayment';
