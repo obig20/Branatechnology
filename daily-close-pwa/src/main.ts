@@ -381,12 +381,17 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
               <input id="reg-consent" name="termsAccepted" type="checkbox" required style="width:auto;margin-top:3px;flex-shrink:0;">
               <span>${
                 state.lang === 'am'
-                  ? 'የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን አንብቤ ተስማምቻለሁ። / I agree to the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024).'
-                  : 'I agree to the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024). / የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን ተስማምቻለሁ።'
+                  ? 'የብራና ቴክኖሎጂ (Brana Technology) የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን አንብቤ ተስማምቻለሁ። / I agree to the Brana Technology Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024).'
+                  : 'I agree to the Brana Technology Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024). / የብራና ቴክኖሎጂ (Brana Technology) የአገልግሎት ውሎችን እና የኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ (Proclamation No. 1321/2024) መመሪያን ተስማምቻለሁ።'
               }</span>
             </label>
             <p class="form-feedback" id="login-feedback" role="alert" aria-live="assertive"></p>
             <button class="button primary full" id="register-submit" type="submit">${createShopTabLbl} ${icon('arrow')}</button>
+            <p style="margin:12px 0 0;font-size:12px;color:#52645b;text-align:center;">${
+              state.lang === 'am'
+                ? 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ'
+                : 'Daily Close by Brana Technology — Addis Ababa, Ethiopia'
+            }</p>
           </form>
         `
         }
@@ -430,8 +435,8 @@ function renderLogin(mode: 'signin' | 'register' = 'signin') {
       if (feedback) {
         feedback.textContent =
           state.lang === 'am'
-            ? 'ሱቅ ለመመዝገብ የአገልግሎት ውሎችን እና የግል መረጃ ጥበቃ መመሪያን መቀበል አለብዎት።'
-            : 'Please accept the Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024) to register.';
+            ? 'ሱቅ ለመመዝገብ የብራና ቴክኖሎጂ (Brana Technology) የአገልግሎት ውሎችን እና የግል መረጃ ጥበቃ መመሪያን መቀበል አለብዎት።'
+            : 'Please accept the Brana Technology Terms & Ethiopian Data Protection Notice (Proclamation No. 1321/2024) to register.';
       }
       return;
     }

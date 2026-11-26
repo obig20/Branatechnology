@@ -52,6 +52,20 @@ def test_landing_page_bilingual_content_and_compliance():
     assert "Start in 5 Minutes" in combined and "በ5 ደቂቃ ውስጥ ይጀምሩ" in combined
     assert "1321/2024" in combined
     assert "Non-Fiscal" in combined
+    assert "Daily Close by Brana Technology — Addis Ababa, Ethiopia" in combined
+    assert "ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ" in combined
+    assert "https://wa.me/251925400140" in html
+    assert "tel:+251925400140" in html
+    assert "tel:+251715045480" in html
+    assert "mailto:nohabig3@gmail.com" in html
+    assert "251925400140" in js
+    assert "+251 92 540 0140" in js
+    assert "+251 71 504 5480" in js
+    assert "nohabig3@gmail.com" in js
+
+    pwa_main = (ROOT_DIR / "daily-close-pwa" / "src" / "main.ts").read_text(encoding="utf-8")
+    assert "Brana Technology" in pwa_main
+    assert "ብራና ቴክኖሎጂ" in pwa_main
 
 
 def test_prod_nginx_and_compose_wire_landing_and_pwa_routes():

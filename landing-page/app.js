@@ -11,14 +11,15 @@
 
   var CONFIG = {
     appUrl: readMeta('dc-app-url', '/app/').replace(/\/+$/, '') || '/app',
-    whatsappNumber: readMeta('dc-whatsapp-number', '251911000000').replace(/[^\d]/g, ''),
-    supportPhone: readMeta('dc-support-phone', '+251 911 000 000'),
-    supportEmail: readMeta('dc-support-email', 'support@dailyclose.et'),
+    whatsappNumber: readMeta('dc-whatsapp-number', '251925400140').replace(/[^\d]/g, ''),
+    supportPhone: readMeta('dc-support-phone', '+251 92 540 0140'),
+    supportPhoneSecondary: readMeta('dc-support-phone-secondary', '+251 71 504 5480'),
+    supportEmail: readMeta('dc-support-email', 'nohabig3@gmail.com'),
   };
 
   var COPY = {
     en: {
-      pageTitle: 'Daily Close — Stop Fake Screenshots, Missing Cash, and Lost Credit',
+      pageTitle: 'Daily Close by Brana Technology — Stop Fake Screenshots, Missing Cash, and Lost Credit',
       skip: 'Skip to content',
       brandTag: 'Shop Control · Ethiopia',
       navOpenApp: 'Open App',
@@ -58,15 +59,18 @@
       s2Body: 'Scan your existing products with the phone camera and set custom ETB credit limits per customer.',
       s3Title: 'Close Your Cash Drawer With Confidence',
       s3Body: 'Reconcile expected cash, Telebirr/CBE transfers, and daily profit & restock alerts every evening.',
+      footerCompanyHeading: 'Daily Close by Brana Technology — Addis Ababa, Ethiopia',
       footerSme:
         'Designed in Addis Ababa for Ethiopian retail & wholesale SMEs — Merkato, Piassa, Bole, and regional trading hubs.',
-      footerComplianceTitle: 'Compliance & Transparency',
+      footerCopyright: '© 2026 Brana Technology (ብራና ቴክኖሎጂ). All rights reserved.',
+      footerComplianceTitle: 'Compliance & Data Protection',
       footerDataLaw:
-        'Aligned with Ethiopian Personal Data Protection Proclamation No. 1321/2024 (explicit merchant consent, strict multi-tenant data isolation, and sovereign Ethiopian hosting support).',
+        'Brana Technology acts as Data Processor under Ethiopian Personal Data Protection Proclamation No. 1321/2024 (explicit merchant consent, strict multi-tenant isolation, and sovereign Ethiopian hosting support).',
       footerMor:
         'MOR Non-Fiscal Internal Commercial Slip: Daily Close receipts and summaries are internal commercial records for shop control — not an official Ministry of Revenues fiscal tax receipt.',
       footerContactTitle: 'Addis Ababa Partner & Support',
-      footerPhoneLabel: 'Phone / Telegram:',
+      footerPhoneLabel: 'WhatsApp / Ethio Telecom:',
+      footerPhoneSecondaryLabel: 'Safaricom Ethiopia:',
       footerEmailLabel: 'Support Email:',
       footerAddress: 'Addis Ababa, Ethiopia · Mon–Sat 08:30–18:30 EAT',
       pillars: {
@@ -113,7 +117,7 @@
       },
     },
     am: {
-      pageTitle: 'Daily Close — የውሸት ስክሪንሾት፣ የጠፋ ጥሬ ገንዘብ እና ያልተመዘገበ ብድር ያስቁሙ',
+      pageTitle: 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ — የውሸት ስክሪንሾት፣ የጠፋ ጥሬ ገንዘብ እና ያልተመዘገበ ብድር ያስቁሙ',
       skip: 'ወደ ዋናው ይዘት ይለፉ',
       brandTag: 'የሱቅ ቁጥጥር · ኢትዮጵያ',
       navOpenApp: 'መተግበሪያውን ክፈት',
@@ -152,14 +156,17 @@
       s2Body: 'ያሉዎትን እቃዎች በስልክ ካሜራ በቀላሉ ይመዝግቡ እና ለደንበኞች የብር የብድር ገደብ ይስጡ።',
       s3Title: 'ምሽት ላይ ሳጥንዎን በእርግጠኝነት ይዝጉ',
       s3Body: 'የሚጠበቅ ጥሬ ገንዘብ፣ የቴሌብር/ሲቢኢ ዝውውሮች እና የዕለቱን ትርፍ እና የእቃ እጥረት በየምሽቱ ይዝጉ።',
+      footerCompanyHeading: 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ',
       footerSme: 'አዲስ አበባ ውስጥ ለኢትዮጵያ የችርቻሮ እና የጅምላ ንግዶች (መርካቶ፣ ፒያሳ፣ ቦሌ እና ክልሎች) የተዘጋጀ።',
-      footerComplianceTitle: 'ህጋዊ ተገዢነት እና ግልጽነት',
+      footerCopyright: '© 2026 ብራና ቴክኖሎጂ (Brana Technology)። መብቱ በህግ የተጠበቀ ነው።',
+      footerComplianceTitle: 'ህጋዊ ተገዢነት እና የመረጃ ጥበቃ',
       footerDataLaw:
-        'ከኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 ጋር የተጣጣመ — ግልጽ የተጠቃሚ ፍቃድ፣ የተለየ የሱቅ መረጃ ጥበቃ እና በሀገር ውስጥ ሰርቨር ማስተናገድ።',
+        'ብራና ቴክኖሎጂ (Brana Technology) በኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 መሠረት የመረጃ አቀናባሪ (Data Processor) ሆኖ ይሠራል — ግልጽ የነጋዴ ፍቃድ፣ የተለየ የሱቅ መረጃ ጥበቃ እና በሀገር ውስጥ ሰርቨር ማስተናገድ።',
       footerMor:
         'የገቢዎች ሚኒስቴር (MOR) ግልጽነት፡ በDaily Close የሚዘጋጁ ደረሰኞች የውስጥ የሽያጭ መመዝገቢያ ናቸው — የግብር (MOR) ፊስካል ደረሰኝ አይደሉም።',
       footerContactTitle: 'የአዲስ አበባ ድጋፍ እና አድራሻ',
-      footerPhoneLabel: 'ስልክ / ቴሌግራም:',
+      footerPhoneLabel: 'ዋትስአፕ / ኢትዮ ቴሌኮም:',
+      footerPhoneSecondaryLabel: 'ሳፋሪኮም ኢትዮጵያ:',
       footerEmailLabel: 'የድጋፍ ኢሜይል:',
       footerAddress: 'አዲስ አበባ፣ ኢትዮጵያ · ሰኞ–ቅዳሜ 08:30–18:30 EAT',
       pillars: {
@@ -272,6 +279,11 @@
     if (phoneLink) {
       phoneLink.textContent = CONFIG.supportPhone;
       phoneLink.setAttribute('href', 'tel:' + CONFIG.supportPhone.replace(/[^\d+]/g, ''));
+    }
+    var phoneSecondaryLink = document.getElementById('support-phone-secondary-link');
+    if (phoneSecondaryLink) {
+      phoneSecondaryLink.textContent = CONFIG.supportPhoneSecondary;
+      phoneSecondaryLink.setAttribute('href', 'tel:' + CONFIG.supportPhoneSecondary.replace(/[^\d+]/g, ''));
     }
     var emailLink = document.getElementById('support-email-link');
     if (emailLink) {
