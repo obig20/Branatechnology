@@ -108,6 +108,24 @@ def validate_password_rules(password: str) -> None:
         raise ValueError("Password is too common or easily guessable.")
 
 
+def validate_signup_password_strength(password: str) -> None:
+    """
+    Enforce strong password rules on public shop registration and team onboarding:
+    - Minimum length >= 8 chars (and >= 10 chars per core Argon2id policy)
+    - Must contain uppercase, lowercase, and at least one numeric digit.
+    """
+    if not password or len(password.strip()) < 8:
+        raise ValueError("Password must be at least 8 characters long and include uppercase, lowercase, and a number.")
+    validate_password_rules(password)
+    has_upper = any(ch.isupper() for ch in password)
+    has_lower = any(ch.islower() for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    if not (has_upper and has_lower and has_digit):
+        raise ValueError(
+            "Password must include at least one uppercase letter, one lowercase letter, and one number."
+        )
+
+
 def hash_password(password: str) -> str:
     """Hash password using Argon2id with minimum length enforcement."""
     validate_password_rules(password)

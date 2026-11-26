@@ -125,10 +125,36 @@ EOF
 mv -f "${STATUS_TMP}" "${BACKUP_DIR}/status.json"
 chmod 600 "${BACKUP_DIR}/status.json"
 
-# Optional offsite sync hook (e.g., encrypted rsync / USB / sovereign Ethiopian NAS)
-if [[ -n "${OFFSITE_SYNC_CMD:-}" ]]; then
+# Verify SHA-256 checksum on local daily dump before offsite sync
+(
+  cd "${DAILY_DIR}"
+  sha256sum -c "$(basename "${DAILY_SHA}")" >/dev/null
+)
+
+# Optional offsite S3/rclone sync hook (runs after local checksum verification)
+if [[ -n "${BACKUP_REMOTE_S3_URI:-}" ]]; then
+  echo "[INFO] Offsite backup URI configured; syncing to ${BACKUP_REMOTE_S3_URI}..."
+  if command -v rclone >/dev/null 2>&1; then
+    if rclone copy "${DAILY_DUMP}" "${BACKUP_REMOTE_S3_URI}" && rclone copy "${DAILY_SHA}" "${BACKUP_REMOTE_S3_URI}"; then
+      echo "[OK] Offsite rclone sync complete."
+    else
+      echo "[WARN] Offsite rclone sync failed; local backup preserved at ${DAILY_DUMP}." >&2
+    fi
+  elif command -v aws >/dev/null 2>&1; then
+    DEST_URI="${BACKUP_REMOTE_S3_URI%/}"
+    if aws s3 cp "${DAILY_DUMP}" "${DEST_URI}/$(basename "${DAILY_DUMP}")" && aws s3 cp "${DAILY_SHA}" "${DEST_URI}/$(basename "${DAILY_SHA}")"; then
+      echo "[OK] Offsite AWS S3 sync complete."
+    else
+      echo "[WARN] Offsite AWS S3 sync failed; local backup preserved at ${DAILY_DUMP}." >&2
+    fi
+  else
+    echo "[WARN] BACKUP_REMOTE_S3_URI is set, but neither 'rclone' nor 'aws' CLI is installed; skipping offsite sync." >&2
+  fi
+elif [[ -n "${OFFSITE_SYNC_CMD:-}" ]]; then
   echo "[INFO] Running OFFSITE_SYNC_CMD hook..."
   sh -c "${OFFSITE_SYNC_CMD}"
+else
+  echo "[WARN] BACKUP_REMOTE_S3_URI not configured; skipping offsite sync (local backup only)." >&2
 fi
 
 echo "[SUCCESS] Daily Close backup complete."

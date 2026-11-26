@@ -8,7 +8,9 @@ No secrets are ever hardcoded here.
 
 from __future__ import annotations
 
-from pydantic import field_validator, model_validator
+from urllib.parse import urlsplit
+
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,8 +35,11 @@ class Settings(BaseSettings):
     # Logging
     log_level: str = "INFO"
 
-    # Environment
-    app_env: str = "development"
+    # Environment (accepts APP_ENV or ENVIRONMENT env var)
+    app_env: str = Field(
+        default="development",
+        validation_alias=AliasChoices("app_env", "environment"),
+    )
     debug: bool = False
 
     # Testing flag (set to "true" in test environments)
@@ -124,8 +129,31 @@ class Settings(BaseSettings):
                 or "replace_with" in sec_lower
             ):
                 raise ValueError("Default SECRET_KEY not allowed in production.")
-            if "replace_with" in self.database_url.lower():
+            if "replace_with" in self.database_url.lower() or "replace_with" in self.database_migration_url.lower():
                 raise ValueError("Placeholder password in DATABASE_URL not allowed in production.")
+            insecure_db_passwords = {
+                "postgres",
+                "password",
+                "secret",
+                "changeme",
+                "default",
+                "dev",
+                "dailyclose",
+                "123456",
+                "admin",
+            }
+            for dsn_name, dsn_val in (
+                ("DATABASE_URL", self.database_url),
+                ("DATABASE_MIGRATION_URL", self.database_migration_url),
+            ):
+                parsed_pw = urlsplit(dsn_val).password
+                if parsed_pw is not None and (
+                    parsed_pw.strip().lower() in insecure_db_passwords
+                    or "replace_with" in parsed_pw.lower()
+                ):
+                    raise ValueError(f"Default/weak DB password in {dsn_name} not allowed in production.")
+            if any("*" in origin for origin in self.cors_allowed_origins):
+                raise ValueError("Wildcard CORS origins are not allowed in production.")
         return self
 
 

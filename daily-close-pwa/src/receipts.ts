@@ -83,6 +83,14 @@ export type BilingualReceipt = {
 
 const ESCPOS_MAX_COLS = 32;
 
+export const NON_FISCAL_DISCLAIMER_EN = 'Internal Commercial Slip — Not an Official MOR Fiscal Tax Receipt';
+export const NON_FISCAL_DISCLAIMER_AM = 'የውስጥ የሽያጭ መመዝገቢያ — የግብር (MOR) ደረሰኝ አይደለም';
+const NON_FISCAL_ESCPOS_LINES = [
+  'Internal Commercial Slip -',
+  'Not an Official MOR Fiscal',
+  'Tax Receipt',
+];
+
 /** Convert exact ETB input cleanly to integer santim (without binary float drift). */
 export function etbToSantimExact(etb: number | string): number {
   const str = String(etb ?? '0').trim();
@@ -400,28 +408,33 @@ export function buildPosReceiptOffline(params: {
     `ቀሪ ጠቅላላ ብድር / Open Credit Balance: ${balStr} ETB`,
     '━━━━━━━━━━━━━━━━━━━━',
     'እናመሰግናለን! / Thank you!',
-    'Powered by Daily Close'
+    'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_AM,
+    NON_FISCAL_DISCLAIMER_EN
   );
   enLines.push(
     '--------------------',
     `Open Credit Balance: ${balStr} ETB`,
     '--------------------',
     'Thank you for your business!',
-    'Powered by Daily Close'
+    'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_EN
   );
   amLines.push(
     '────────────────────',
     `ቀሪ ጠቅላላ የብድር ዕዳ: ${balStr} ብር`,
     '━━━━━━━━━━━━━━━━━━━━',
     'ስለግብይቱ እናመሰግናለን!',
-    'Powered by Daily Close'
+    'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_AM
   );
   escpos.push(
     '-'.repeat(ESCPOS_MAX_COLS),
     ...fmtPair32('Open Credit Bal:', `${balStr} ETB`),
     '-'.repeat(ESCPOS_MAX_COLS),
     center32('Thank you!'),
-    center32('Powered by Daily Close')
+    center32('Powered by Daily Close'),
+    ...NON_FISCAL_ESCPOS_LINES.map((line) => center32(line))
   );
 
   return {
@@ -519,6 +532,8 @@ export function buildRepaymentReceiptOffline(params: {
     '━━━━━━━━━━━━━━━━━━━━',
     'እናመሰግናለን! / Thank you!',
     'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_AM,
+    NON_FISCAL_DISCLAIMER_EN,
   ].join('\n');
 
   const textEn = [
@@ -539,6 +554,7 @@ export function buildRepaymentReceiptOffline(params: {
     '--------------------',
     'Thank you for your payment!',
     'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_EN,
   ].join('\n');
 
   const textAm = [
@@ -559,6 +575,7 @@ export function buildRepaymentReceiptOffline(params: {
     '━━━━━━━━━━━━━━━━━━━━',
     'ስለክፍያው እናመሰግናለን!',
     'Powered by Daily Close',
+    NON_FISCAL_DISCLAIMER_AM,
   ].join('\n');
 
   const escpos: string[] = [
@@ -580,6 +597,7 @@ export function buildRepaymentReceiptOffline(params: {
     '-'.repeat(ESCPOS_MAX_COLS),
     center32('Thank you!'),
     center32('Powered by Daily Close'),
+    ...NON_FISCAL_ESCPOS_LINES.map((line) => center32(line)),
   ];
 
   return {

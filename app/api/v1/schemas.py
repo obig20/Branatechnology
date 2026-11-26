@@ -487,6 +487,15 @@ class ShopRegisterIn(BaseModel):
     telebirrAccount: str | None = None
     cbeAccount: str | None = None
     merchantLegalName: str | None = None
+    termsAccepted: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("termsAccepted", "terms_accepted"),
+    )
+    termsAcceptedAt: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("termsAcceptedAt", "terms_accepted_at"),
+    )
 
 
 class TeamMemberIn(BaseModel):
