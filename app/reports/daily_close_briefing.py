@@ -23,6 +23,7 @@ from app.inventory.analytics import compute_inventory_margin_health
 from app.inventory.costing import calculate_gross_margin_percentage
 from app.kernel.daily_close import get_daily_close_preview
 from app.kernel.enums import InvoiceState, MatchState
+from app.kernel.ethiopian_calendar import gregorian_to_ethiopian
 from app.kernel.models import Event, Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, StockLevel
 from app.kernel.money import santim_to_etb
 from app.kernel.tenant import set_tenant
@@ -89,6 +90,8 @@ class DailyCloseBriefingReport:
     what_happened: Part1WhatHappened
     why_it_happened: Part2WhyItHappened
     what_to_do_tomorrow: Part3WhatToDoTomorrow
+    ethiopian_date_am: str = ""
+    ethiopian_date_bilingual: str = ""
 
 
 def compute_daily_close_briefing(
@@ -579,9 +582,13 @@ def compute_daily_close_briefing(
         batch_health_alerts=batch_alerts,
     )
 
+    ed = gregorian_to_ethiopian(target_date)
+
     return DailyCloseBriefingReport(
         tenant_id=tenant_id,
         shift_date=target_date,
+        ethiopian_date_am=ed.formatted_am,
+        ethiopian_date_bilingual=ed.to_bilingual(target_date),
         what_happened=what_happened,
         why_it_happened=why_it_happened,
         what_to_do_tomorrow=what_to_do_tomorrow,

@@ -436,3 +436,8 @@ main { padding-top: 16px; }
 .sync-backup-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 11px; border: 1px solid #c9ded0; background: #fff; color: var(--green-dark); font-size: 12px; font-weight: 850; cursor: pointer; }
 .sync-backup-btn.primary { background: #eaf5ee; border-color: #9ecbb0; }
 .sync-backup-btn:hover { background: #f2faf5; }
+
+/* Stabilization Sprint 2: Ethiopian Calendar (Ge'ez / ዓ.ም.) Badge */
+.eth-calendar-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 999px; background: #eaf5ee; border: 1px solid #a3d4b6; color: var(--green-dark); font-size: 11px; font-weight: 800; cursor: default; white-space: nowrap; line-height: 1; }
+.eth-calendar-badge .eth-cal-icon { font-size: 12px; }
+.eth-calendar-badge .eth-cal-date { letter-spacing: -0.2px; }
