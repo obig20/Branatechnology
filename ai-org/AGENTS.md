@@ -6,8 +6,9 @@ It combines POS, inventory management, customer credit/repayment tracking, payme
 Core goal: Help merchants record what happened, understand why it happened, and know what to do next.
 
 ## 2. Locked Tech Stack (Do Not Replace)
+- **Repository Structure:** Single canonical monorepo in `daily-close` containing backend (`app/`, `tests/`, `alembic/`) and single frontend PWA in `daily-close-pwa/`.
 - **Backend:** Python 3.12+, FastAPI, PostgreSQL 16+, SQLAlchemy (async/ORM matching existing codebase), Alembic, Pydantic v2.
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS, Progressive Web App (PWA).
+- **Frontend:** TypeScript, Vite, Progressive Web App (PWA) under `daily-close-pwa/`.
 - **Platform Priority:** Mobile-first PWA optimized for Android phones, scaling cleanly to tablet and desktop POS.
 - **Infrastructure:** Docker & Docker Compose.
 

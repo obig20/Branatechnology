@@ -148,7 +148,7 @@ services:
       - "443:443"
     volumes:
       - ./deploy/nginx.prod.conf:/etc/nginx/nginx.conf:ro
-      - ${PWA_DIST_DIR:-../EALL-Automator/daily-close-pwa/dist}:/usr/share/nginx/html:ro
+      - ${PWA_DIST_DIR:-./daily-close-pwa/dist}:/usr/share/nginx/html:ro
       - ${TLS_CERT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
       - certbot_webroot:/var/www/certbot:ro
     healthcheck:

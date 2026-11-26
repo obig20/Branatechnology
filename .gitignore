@@ -67,3 +67,9 @@ data/
 real_data/
 test_data/
 sensitive/
+
+# PWA / Node
+node_modules/
+daily-close-pwa/node_modules/
+daily-close-pwa/dist/
+

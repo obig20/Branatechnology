@@ -14,7 +14,9 @@ Enforces:
 
 from __future__ import annotations
 
+import logging
 import re
+import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -31,6 +33,8 @@ from app.kernel.models import Event, PaymentLine, Tenant
 from app.kernel.money import santim_from_etb_string, santim_to_etb, validate_santim
 from app.kernel.tenant import set_tenant
 from app.settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidReceiptError(ValueError):
@@ -274,9 +278,19 @@ def verify_external_receipt_reference(
         )
         with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
             if resp.status != 200:
+                logger.warning(
+                    "External receipt check returned non-200 status code: %s",
+                    resp.status,
+                    extra={"target_url": target_url, "provider": provider, "reference": reference},
+                )
                 return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
             body = resp.read().decode("utf-8", errors="replace")
         if not body or reference.upper() not in body.upper():
+            logger.info(
+                "External receipt check reference %s not found in HTML response from %s",
+                reference,
+                target_url,
+            )
             return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
         # Receiver verification against tenant's configured Telebirr / CBE / Legal Name
@@ -288,6 +302,11 @@ def verify_external_receipt_reference(
                 for tok in configured_tokens
             )
             if not matched_receiver:
+                logger.warning(
+                    "External receipt receiver mismatch for ref %s against expected accounts %s",
+                    reference,
+                    configured_tokens,
+                )
                 return ExternalReceiptCheckResult(
                     verified_online=False,
                     verification_source="UNVERIFIED_PENDING",
@@ -309,7 +328,29 @@ def verify_external_receipt_reference(
             verification_source="VERIFIED_BANK_PORTAL",
             amount_santim=extracted_santim,
         )
-    except Exception:
+    except TimeoutError:
+        logger.warning(
+            "External receipt check timed out gracefully after %.1fs for ref %s; falling back to %s",
+            timeout_seconds,
+            reference,
+            fallback_source,
+        )
+        return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+    except urllib.error.URLError as exc:
+        logger.warning(
+            "External receipt network/SSL error checking ref %s: %s; falling back to %s",
+            reference,
+            exc.reason,
+            fallback_source,
+        )
+        return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
+    except Exception as exc:
+        logger.exception(
+            "Unexpected error during external receipt check for ref %s: %s; falling back to %s",
+            reference,
+            exc,
+            fallback_source,
+        )
         return ExternalReceiptCheckResult(verified_online=False, verification_source=fallback_source)
 
 
