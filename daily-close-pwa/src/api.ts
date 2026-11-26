@@ -623,8 +623,8 @@ const TOKEN_KEY = 'dailyclose-token';
 const USER_KEY = 'dailyclose-user';
 
 const config = {
-  mock: import.meta.env.VITE_MOCK_MODE !== 'false',
-  baseUrl: String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, ''),
+  mock: import.meta.env?.VITE_MOCK_MODE !== 'false',
+  baseUrl: String(import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, ''),
 };
 
 // These versioned JSON routes need an adapter in the uploaded FastAPI backend.
@@ -1070,6 +1070,18 @@ async function mockResponse<T>(path: string, init?: RequestInit): Promise<T> {
   throw new Error('This mock route is not available.');
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (config.mock) return mockResponse<T>(path, init);
   const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -1090,7 +1102,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...authHeader, ...init?.headers },
     });
   } catch {
-    throw new Error('Could not reach the API. Check your connection and try again.');
+    throw new ApiError(0, 'Could not reach the API. Check your connection and try again.');
   }
 
   if (response.status === 401) {
@@ -1098,13 +1110,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     window.dispatchEvent(new CustomEvent('dc:unauthorized'));
-    throw new Error('Your session has expired. Please sign in again.');
+    throw new ApiError(401, 'Your session has expired. Please sign in again.');
   }
 
   if (!response.ok) {
     let errMessage = `The API returned ${response.status}. Try again or contact your administrator.`;
+    let parsedErr: unknown = null;
     try {
       const err = await response.json() as { detail?: string | { message?: string }; message?: string };
+      parsedErr = err;
       if (typeof err.detail === 'string') {
         errMessage = err.detail;
       } else if (err.detail && typeof err.detail.message === 'string') {
@@ -1113,7 +1127,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         errMessage = err.message;
       }
     } catch { /* ignore non-json error responses */ }
-    throw new Error(errMessage);
+    throw new ApiError(response.status, errMessage, parsedErr);
   }
   try {
     return await response.json() as T;
@@ -1124,7 +1138,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   mode: () => config.mock ? 'MOCK' : 'REAL',
-  isInventoryEnabled: () => import.meta.env.VITE_INVENTORY_ENABLED === 'true',
+  isInventoryEnabled: () => import.meta.env?.VITE_INVENTORY_ENABLED === 'true',
 
   // ---------------------------------------------------------------------------
   // Auth

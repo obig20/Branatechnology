@@ -1,6 +1,6 @@
 import './styles.css';
 import { esc, icon, message, money } from './ui';
-import { api, type AuthUser, type Balance, type Dashboard, type Language, type ReviewItem, type Shop, type InventoryKPIs, type ProductItem, type ReplenishmentItem, type RepaymentInput, type CreditInsights, type POSCheckoutInput, type POSProductLookup, type DailyClosePreview, type DailyCloseResult, type DailyCloseSubmitInput, type DailyBriefing, type DigitalLeakageAudit, type DigitalVerifyInput, type DigitalVerifyResponse, type UnverifiedPaymentQueueItem, type SupplierItem, type ReceiveBatchInput, type MarginHealthReport, type MarginCompressionAlert, type BatchHealthAlert, type ExpenseCategory, type ExpenseInput } from './api';
+import { api, ApiError, type AuthUser, type Balance, type Dashboard, type Language, type ReviewItem, type Shop, type InventoryKPIs, type ProductItem, type ReplenishmentItem, type RepaymentInput, type CreditInsights, type POSCheckoutInput, type POSProductLookup, type DailyClosePreview, type DailyCloseResult, type DailyCloseSubmitInput, type DailyBriefing, type DigitalLeakageAudit, type DigitalVerifyInput, type DigitalVerifyResponse, type UnverifiedPaymentQueueItem, type SupplierItem, type ReceiveBatchInput, type MarginHealthReport, type MarginCompressionAlert, type BatchHealthAlert, type ExpenseCategory, type ExpenseInput } from './api';
 import './register-sw';
 import { formatBilingualDate, formatEthiopian } from './calendar';
 import {
@@ -508,16 +508,31 @@ async function syncOutboxQueue(): Promise<void> {
         await removeOutboxItem(item.idempotencyKey);
       } catch (err) {
         const msg = message(err);
-        if (
+        const isConflict =
+          (err instanceof ApiError && err.status === 409) ||
           msg.includes('already processed') ||
           msg.includes('already been verified') ||
           msg.includes('already completed') ||
-          msg.includes('idempotent')
-        ) {
+          msg.includes('idempotent') ||
+          msg.includes('Replay detected');
+
+        const isNetworkDrop =
+          (err instanceof ApiError && err.status === 0) ||
+          msg.includes('Could not reach the API') ||
+          msg.includes('Failed to fetch') ||
+          msg.includes('NetworkError');
+
+        if (isConflict) {
+          // Idempotent duplicate: server already accepted transaction, safe to retire from outbox
           await removeOutboxItem(item.idempotencyKey);
+        } else if (isNetworkDrop) {
+          // Transient network disconnection: leave as 'pending' so next auto-sync retry drains it
+          await updateOutboxStatus(item.idempotencyKey, 'pending');
+          break; // Pause replay loop until connection stabilizes
         } else {
+          // Hard business rule or validation failure
           await updateOutboxStatus(item.idempotencyKey, 'failed', msg);
-          break; // Stop replay to preserve strict chronological order
+          break; // Stop replay to preserve strict causal order
         }
       }
     }
@@ -581,11 +596,18 @@ async function updateSyncPillUI(): Promise<void> {
 }
 
 window.addEventListener('online', () => {
-  syncOutboxQueue();
+  void syncOutboxQueue();
 });
 window.addEventListener('offline', () => {
-  updateSyncPillUI();
+  void updateSyncPillUI();
 });
+
+// Periodic 60s auto-sync heartbeat to drain queued offline sales automatically
+setInterval(() => {
+  if (navigator.onLine && api.isAuthenticated()) {
+    void syncOutboxQueue();
+  }
+}, 60000);
 
 // ---------------------------------------------------------------------------
 // Stabilization Sprint 1: Offline Sync & Emergency Queue Backup Drawer
