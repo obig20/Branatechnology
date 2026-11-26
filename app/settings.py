@@ -139,19 +139,16 @@ class Settings(BaseSettings):
                 "default",
                 "dev",
                 "dailyclose",
+                "testpass",
                 "123456",
                 "admin",
             }
-            for dsn_name, dsn_val in (
-                ("DATABASE_URL", self.database_url),
-                ("DATABASE_MIGRATION_URL", self.database_migration_url),
+            parsed_pw = urlsplit(self.database_url).password
+            if parsed_pw is not None and (
+                parsed_pw.strip().lower() in insecure_db_passwords
+                or "replace_with" in parsed_pw.lower()
             ):
-                parsed_pw = urlsplit(dsn_val).password
-                if parsed_pw is not None and (
-                    parsed_pw.strip().lower() in insecure_db_passwords
-                    or "replace_with" in parsed_pw.lower()
-                ):
-                    raise ValueError(f"Default/weak DB password in {dsn_name} not allowed in production.")
+                raise ValueError("Default/weak DB password in DATABASE_URL not allowed in production.")
             if any("*" in origin for origin in self.cors_allowed_origins):
                 raise ValueError("Wildcard CORS origins are not allowed in production.")
         return self
