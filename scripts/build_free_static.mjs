@@ -60,8 +60,15 @@ if (!fs.existsSync(path.join(PWA_DIR, 'node_modules'))) {
 }
 
 // 3. Compile PWA TypeScript & Vite bundle mounted at `/app/`
+const useSameOriginProxy =
+  String(process.env.USE_SAME_ORIGIN_PROXY || '').trim().toLowerCase() === 'true';
+const viteApiBaseUrl = useSameOriginProxy
+  ? ''
+  : String(process.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
 const buildEnv = {
   ...process.env,
+  VITE_API_BASE_URL: viteApiBaseUrl,
   VITE_MOCK_MODE: process.env.VITE_MOCK_MODE || 'false',
   VITE_INVENTORY_ENABLED: process.env.VITE_INVENTORY_ENABLED || 'true',
 };

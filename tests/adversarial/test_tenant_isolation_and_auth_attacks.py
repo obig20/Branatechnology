@@ -380,6 +380,24 @@ class TestTenantIsolationAndAuthAttacks:
         s = Settings()
         assert s.database_url.startswith("postgresql+psycopg://")
         assert s.cors_allowed_origins == ["https://branatech.vercel.app", "https://dailyclose.pages.dev"]
+        assert s.session_cookie_samesite == "lax"
+
+    def test_session_cookie_samesite_configuration(self, monkeypatch):
+        """SESSION_COOKIE_SAMESITE defaults to lax, normalizes case, allows none with secure=True, and rejects invalid/insecure."""
+        s_default = Settings()
+        assert s_default.session_cookie_samesite == "lax"
+
+        s_none = Settings(session_cookie_samesite="None", session_cookie_secure=True)
+        assert s_none.session_cookie_samesite == "none"
+
+        monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "STRICT")
+        assert Settings().session_cookie_samesite == "strict"
+
+        with pytest.raises(ValueError, match="SESSION_COOKIE_SAMESITE"):
+            Settings(session_cookie_samesite="invalid")
+
+        with pytest.raises(ValueError, match="SESSION_COOKIE_SECURE=true"):
+            Settings(session_cookie_samesite="none", session_cookie_secure=False)
 
     # -----------------------------------------------------------------------
     # Task 17: Public Route Allowlist & Retailer Session Cookie Isolation

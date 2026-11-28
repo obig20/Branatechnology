@@ -7,6 +7,9 @@
     { "source": "/app", "destination": "/app/", "permanent": true }
   ],
   "rewrites": [
+    { "source": "/api/:path*", "destination": "https://branatechnology.onrender.com/api/:path*" },
+    { "source": "/confirm-balance/:path*", "destination": "https://branatechnology.onrender.com/confirm-balance/:path*" },
+    { "source": "/health", "destination": "https://branatechnology.onrender.com/health" },
     { "source": "/app/:path*", "destination": "/app/index.html" },
     { "source": "/shop/:path*", "destination": "/app/index.html" },
     { "source": "/pos", "destination": "/app/index.html" },

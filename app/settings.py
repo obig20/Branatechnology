@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     session_idle_timeout_minutes: int = 60
     session_lifetime_hours: int = 12
     session_cookie_secure: bool = False
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
 
     # Trusted Proxies (SEC-05: only immediate peers in this list have X-Forwarded-For / X-Real-IP trusted)
     trusted_proxy_ip: str | None = None
@@ -129,6 +130,18 @@ class Settings(BaseSettings):
         if upper not in allowed:
             raise ValueError(f"LOG_LEVEL must be one of {allowed}, got {v!r}")
         return upper
+
+    @field_validator("session_cookie_samesite", mode="before")
+    @classmethod
+    def normalize_cookie_samesite(cls, v: Any) -> str:
+        if v is None:
+            return "lax"
+        clean = str(v).strip().lower()
+        if not clean:
+            return "lax"
+        if clean not in {"lax", "strict", "none"}:
+            raise ValueError("SESSION_COOKIE_SAMESITE must be 'lax', 'strict', or 'none'.")
+        return clean
 
     @model_validator(mode="after")
     def validate_production_hardening(self) -> Settings:
@@ -210,6 +223,9 @@ class Settings(BaseSettings):
 
             if errors:
                 raise ValueError("Production configuration invalid: " + " | ".join(errors))
+
+        if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
+            raise ValueError("SESSION_COOKIE_SAMESITE='none' requires SESSION_COOKIE_SECURE=true.")
         return self
 
 

@@ -504,7 +504,7 @@ def login_submit(
         value=raw_token,
         httponly=True,
         secure=settings.session_cookie_secure,
-        samesite="lax",
+        samesite=settings.session_cookie_samesite,
         max_age=settings.session_lifetime_hours * 3600,
         path="/",
     )
@@ -530,7 +530,13 @@ def logout(
         session.commit()
 
     resp = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    resp.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
+    )
     return resp
 
 
@@ -547,7 +553,13 @@ def logout_all(
     session.commit()
 
     resp = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    resp.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
+    )
     return resp
 
 
