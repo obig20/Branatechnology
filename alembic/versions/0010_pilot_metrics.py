@@ -111,7 +111,6 @@ def upgrade() -> None:
 
             CREATE POLICY pilot_snapshots_isolation ON pilot_snapshots
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -119,8 +118,16 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT, UPDATE, DELETE ON pilot_snapshots TO app;
-            GRANT SELECT ON pilot_snapshots TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON pilot_snapshots TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON pilot_snapshots TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

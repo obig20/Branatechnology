@@ -97,7 +97,6 @@ def upgrade() -> None:
 
             CREATE POLICY promises_to_pay_isolation ON promises_to_pay
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -105,8 +104,16 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT, UPDATE, DELETE ON promises_to_pay TO app;
-            GRANT SELECT ON promises_to_pay TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON promises_to_pay TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON promises_to_pay TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

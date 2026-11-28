@@ -518,7 +518,6 @@ def upgrade() -> None:
 
                 CREATE POLICY {tbl}_isolation ON {tbl}
                     FOR ALL
-                    TO app
                     USING (
                         tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                     )
@@ -526,8 +525,16 @@ def upgrade() -> None:
                         tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                     );
 
-                GRANT SELECT, INSERT, UPDATE, DELETE ON {tbl} TO app;
-                GRANT SELECT ON {tbl} TO backup_role;
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON {tbl} TO app;
+                    END IF;
+                    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                        GRANT SELECT ON {tbl} TO backup_role;
+                    END IF;
+                END
+                $$;
             """))
 
         # Append-only stock_movements ledger (NO UPDATE, NO DELETE granted)
@@ -537,7 +544,6 @@ def upgrade() -> None:
 
             CREATE POLICY stock_movements_isolation ON stock_movements
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -545,8 +551,16 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT ON stock_movements TO app;
-            GRANT SELECT ON stock_movements TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT ON stock_movements TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON stock_movements TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

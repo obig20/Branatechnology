@@ -260,10 +260,15 @@ def downgrade() -> None:
     conn = op.get_bind()
 
     # Re-grant before dropping (in case privileges matter for future re-runs)
-    try:
-        conn.execute(sa.text("GRANT UPDATE, DELETE ON events TO app"))
-    except Exception:
-        pass
+    conn.execute(sa.text("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                GRANT UPDATE, DELETE ON events TO app;
+            END IF;
+        END
+        $$;
+    """))
 
     # Drop tables in reverse dependency order
     tables_to_drop = [

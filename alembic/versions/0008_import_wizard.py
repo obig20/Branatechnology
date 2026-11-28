@@ -129,23 +129,18 @@ def upgrade() -> None:
 
             CREATE POLICY tenant_import_mappings_isolation ON tenant_import_mappings
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
                 WITH CHECK (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
-
-            GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_import_mappings TO app;
-            GRANT SELECT ON tenant_import_mappings TO backup_role;
 
             ALTER TABLE import_batch_errors ENABLE ROW LEVEL SECURITY;
             ALTER TABLE import_batch_errors FORCE ROW LEVEL SECURITY;
 
             CREATE POLICY import_batch_errors_isolation ON import_batch_errors
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -153,8 +148,18 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT, UPDATE, DELETE ON import_batch_errors TO app;
-            GRANT SELECT ON import_batch_errors TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_import_mappings TO app;
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON import_batch_errors TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON tenant_import_mappings TO backup_role;
+                    GRANT SELECT ON import_batch_errors TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

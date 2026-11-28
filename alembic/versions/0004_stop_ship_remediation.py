@@ -64,9 +64,17 @@ def upgrade() -> None:
         DO $$
         BEGIN
             IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'auth_lookup_role') THEN
-                CREATE ROLE auth_lookup_role WITH NOLOGIN BYPASSRLS;
+                BEGIN
+                    CREATE ROLE auth_lookup_role WITH NOLOGIN BYPASSRLS;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    CREATE ROLE auth_lookup_role WITH NOLOGIN;
+                END;
             ELSE
-                ALTER ROLE auth_lookup_role WITH NOLOGIN BYPASSRLS;
+                BEGIN
+                    ALTER ROLE auth_lookup_role WITH NOLOGIN BYPASSRLS;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    NULL;
+                END;
             END IF;
             GRANT USAGE ON SCHEMA public TO auth_lookup_role;
             REVOKE ALL ON users FROM auth_lookup_role;
@@ -207,11 +215,30 @@ def upgrade() -> None:
     """))
 
     # Set function ownership to dedicated auth_lookup_role and grant EXECUTE to app
+    # On PostgreSQL 16+ / managed DBs (Neon/RDS/Supabase), non-superuser owners
+    # must hold SET ROLE membership on target role and temporary schema CREATE
+    # permission before ALTER FUNCTION ... OWNER TO can succeed.
     conn.execute(sa.text("""
-        ALTER FUNCTION lookup_user_by_identifier(text) OWNER TO auth_lookup_role;
-        ALTER FUNCTION lookup_session_by_token_hash(text) OWNER TO auth_lookup_role;
-        ALTER FUNCTION lookup_user_by_telegram_id(bigint) OWNER TO auth_lookup_role;
-        ALTER FUNCTION lookup_telegram_invite(text) OWNER TO auth_lookup_role;
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'auth_lookup_role') THEN
+                BEGIN
+                    IF current_user <> 'auth_lookup_role'
+                       AND NOT pg_has_role(current_user, 'auth_lookup_role', 'SET') THEN
+                        GRANT auth_lookup_role TO CURRENT_USER;
+                    END IF;
+                    GRANT USAGE, CREATE ON SCHEMA public TO auth_lookup_role;
+                    ALTER FUNCTION lookup_user_by_identifier(text) OWNER TO auth_lookup_role;
+                    ALTER FUNCTION lookup_session_by_token_hash(text) OWNER TO auth_lookup_role;
+                    ALTER FUNCTION lookup_user_by_telegram_id(bigint) OWNER TO auth_lookup_role;
+                    ALTER FUNCTION lookup_telegram_invite(text) OWNER TO auth_lookup_role;
+                    REVOKE CREATE ON SCHEMA public FROM auth_lookup_role;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'Skipping auth_lookup_role ownership transfer for non-admin role %', current_user;
+                END;
+            END IF;
+        END
+        $$;
 
         DO $$
         BEGIN

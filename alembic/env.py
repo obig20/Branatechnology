@@ -10,15 +10,28 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 # Override the sqlalchemy.url with the environment variable.
-# Migrations use DATABASE_MIGRATION_URL (superuser) so that RLS FORCE and
-# REVOKE statements can be executed; fall back to DATABASE_URL.
+# Migrations use DATABASE_MIGRATION_URL (or managed unpooled URL such as
+# DATABASE_URL_UNPOOLED on Neon) so DDL, RLS FORCE, and REVOKE statements can
+# execute directly without PgBouncer transaction pooling interference; fall back
+# to DATABASE_URL.
 from app.settings import settings
 
-db_url = os.environ.get("DATABASE_MIGRATION_URL") or os.environ.get("DATABASE_URL") or settings.database_migration_url or settings.database_url
+db_url = (
+    os.environ.get("DATABASE_MIGRATION_URL")
+    or os.environ.get("DATABASE_URL_UNPOOLED")
+    or os.environ.get("DATABASE_URL")
+    or settings.database_migration_url
+    or settings.database_url
+)
 if not db_url:
     raise RuntimeError(
-        "Set DATABASE_MIGRATION_URL or DATABASE_URL environment variable before running Alembic."
+        "Set DATABASE_MIGRATION_URL, DATABASE_URL_UNPOOLED, or DATABASE_URL environment variable before running Alembic."
     )
+# Normalize bare postgres:// or postgresql:// schemes to psycopg3 driver
+if db_url.startswith("postgres://"):
+    db_url = "postgresql+psycopg://" + db_url[len("postgres://") :]
+elif db_url.startswith("postgresql://"):
+    db_url = "postgresql+psycopg://" + db_url[len("postgresql://") :]
 config.set_main_option("sqlalchemy.url", db_url)
 
 # Interpret the config file for Python logging.

@@ -89,7 +89,6 @@ def upgrade() -> None:
 
             CREATE POLICY payer_aliases_isolation ON payer_aliases
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -97,8 +96,16 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT, UPDATE, DELETE ON payer_aliases TO app;
-            GRANT SELECT ON payer_aliases TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON payer_aliases TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON payer_aliases TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

@@ -100,7 +100,6 @@ def upgrade() -> None:
 
             CREATE POLICY invoice_void_notes_tenant_isolation ON invoice_void_notes
                 FOR ALL
-                TO app
                 USING (
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 )
@@ -108,8 +107,16 @@ def upgrade() -> None:
                     tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
                 );
 
-            GRANT SELECT, INSERT, UPDATE, DELETE ON invoice_void_notes TO app;
-            GRANT SELECT ON invoice_void_notes TO backup_role;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON invoice_void_notes TO app;
+                END IF;
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                    GRANT SELECT ON invoice_void_notes TO backup_role;
+                END IF;
+            END
+            $$;
         """))
 
 

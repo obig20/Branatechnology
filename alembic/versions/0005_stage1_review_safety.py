@@ -130,23 +130,18 @@ def upgrade() -> None:
 
         CREATE POLICY reversal_notes_tenant_isolation ON reversal_notes
             FOR ALL
-            TO app
             USING (
                 tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
             )
             WITH CHECK (
                 tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
             );
-
-        GRANT SELECT, INSERT, UPDATE, DELETE ON reversal_notes TO app;
-        GRANT SELECT ON reversal_notes TO backup_role;
 
         ALTER TABLE processed_approval_tokens ENABLE ROW LEVEL SECURITY;
         ALTER TABLE processed_approval_tokens FORCE ROW LEVEL SECURITY;
 
         CREATE POLICY processed_approval_tokens_tenant_isolation ON processed_approval_tokens
             FOR ALL
-            TO app
             USING (
                 tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
             )
@@ -154,8 +149,18 @@ def upgrade() -> None:
                 tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid
             );
 
-        GRANT SELECT, INSERT, UPDATE, DELETE ON processed_approval_tokens TO app;
-        GRANT SELECT ON processed_approval_tokens TO backup_role;
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                GRANT SELECT, INSERT, UPDATE, DELETE ON reversal_notes TO app;
+                GRANT SELECT, INSERT, UPDATE, DELETE ON processed_approval_tokens TO app;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'backup_role') THEN
+                GRANT SELECT ON reversal_notes TO backup_role;
+                GRANT SELECT ON processed_approval_tokens TO backup_role;
+            END IF;
+        END
+        $$;
 
         CREATE OR REPLACE FUNCTION check_no_auto_confirm_on_reversed()
         RETURNS TRIGGER AS $$
