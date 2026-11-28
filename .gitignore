@@ -68,8 +68,9 @@ real_data/
 test_data/
 sensitive/
 
-# PWA / Node
+# PWA / Node / Free Static Deploy Bundle
 node_modules/
 daily-close-pwa/node_modules/
 daily-close-pwa/dist/
+dist-site/
 

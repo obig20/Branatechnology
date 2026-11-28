@@ -316,15 +316,19 @@ class TestTenantIsolationAndAuthAttacks:
     @pytest.mark.parametrize(
         "invalid_kwargs,expected_err",
         [
-            ({"session_cookie_secure": False}, "Insecure cookie flag"),
-            ({"log_level": "DEBUG"}, "DEBUG log level not allowed in production"),
-            ({"secret_key": "insecure-default-secret-key-32-chars!"}, "Default SECRET_KEY not allowed"),
-            ({"secret_key": "twenty_chars_secret!"}, "SECRET_KEY must be at least 32 characters in production"),
-            ({"debug": True}, "Debug enabled not allowed in production"),
-            ({"database_url": "postgresql+psycopg://app:postgres@db:5432/dailyclose"}, "Default/weak DB password"),
-            ({"database_url": "postgresql+psycopg://app:testpass@db:5432/dailyclose"}, "Default/weak DB password"),
-            ({"database_url": "postgresql+psycopg://app:REPLACE_WITH_PW@db:5432/dailyclose"}, "Placeholder password"),
+            ({"session_cookie_secure": False}, "SESSION_COOKIE_SECURE"),
+            ({"log_level": "DEBUG"}, "DEBUG"),
+            ({"secret_key": "insecure-default-secret-key-32-chars!"}, "SECRET_KEY"),
+            ({"secret_key": "twenty_chars_secret!"}, "SECRET_KEY"),
+            ({"auth_log_key": "default-insecure-auth-log-key-32-chars-minimum!"}, "AUTH_LOG_KEY"),
+            ({"auth_log_key": "short"}, "AUTH_LOG_KEY"),
+            ({"debug": True}, "DEBUG"),
+            ({"database_url": "postgresql+psycopg://app:postgres@db:5432/dailyclose"}, "DATABASE_URL"),
+            ({"database_url": "postgresql+psycopg://app:testpass@db:5432/dailyclose"}, "DATABASE_URL"),
+            ({"database_url": "postgresql+psycopg://app:StrongPass99!@localhost:5432/dailyclose_demo"}, "dailyclose_demo"),
+            ({"database_url": "postgresql+psycopg://app:REPLACE_WITH_PW@db:5432/dailyclose"}, "DATABASE_URL"),
             ({"cors_allowed_origins": ["*"]}, "explicit origins"),
+            ({"cors_allowed_origins": []}, "CORS_ALLOWED_ORIGINS"),
         ],
     )
     def test_task_15_production_settings_validation_failures(self, invalid_kwargs, expected_err):
@@ -333,23 +337,28 @@ class TestTenantIsolationAndAuthAttacks:
             "app_env": "production",
             "database_url": "postgresql+psycopg://app@localhost:5432/dailyclose",
             "secret_key": "super-strong-non-default-secret-production-key-32!",
+            "auth_log_key": "super-strong-non-default-auth-log-key-32-chars!",
             "session_cookie_secure": True,
             "log_level": "INFO",
         }
         test_kwargs = {**base_valid, **invalid_kwargs}
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=expected_err):
             Settings(**test_kwargs)
 
     def test_task_15_valid_production_config_starts_cleanly(self):
         """Task 15 (SEC-VULN-08, Stage B): Valid production config initializes without error."""
         s = Settings(
             app_env="production",
-            database_url="postgresql+psycopg://app@localhost:5432/dailyclose",
+            database_url="postgresql://neondb_owner:StrongPass99!@ep-cool.neon.tech/neondb?sslmode=require",
             secret_key="super-strong-non-default-secret-production-key-32!",
+            auth_log_key="super-strong-non-default-auth-log-key-32-chars!",
+            cors_allowed_origins="https://branatech.vercel.app,https://dailyclose.pages.dev/",
             session_cookie_secure=True,
             log_level="INFO",
         )
         assert s.app_env == "production"
+        assert s.database_url.startswith("postgresql+psycopg://")
+        assert s.cors_allowed_origins == ["https://branatech.vercel.app", "https://dailyclose.pages.dev"]
 
     def test_environment_env_var_triggers_production_hardening(self, monkeypatch):
         """ENVIRONMENT=production triggers the same fail-fast startup guards as APP_ENV=production."""
@@ -358,6 +367,19 @@ class TestTenantIsolationAndAuthAttacks:
         monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
         with pytest.raises(ValueError):
             Settings()
+
+    def test_comma_separated_cors_env_var_and_postgres_url_normalization(self, monkeypatch):
+        """Render/Neon raw postgresql:// DSNs and comma-separated CORS_ALLOWED_ORIGINS parse cleanly."""
+        monkeypatch.setenv("APP_ENV", "production")
+        monkeypatch.setenv("LOG_LEVEL", "INFO")
+        monkeypatch.setenv("DATABASE_URL", "postgres://neondb_owner:StrongPass99!@ep-cool.neon.tech/neondb")
+        monkeypatch.setenv("SECRET_KEY", "super-strong-non-default-secret-production-key-32!")
+        monkeypatch.setenv("AUTH_LOG_KEY", "super-strong-non-default-auth-log-key-32-chars!")
+        monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://branatech.vercel.app, https://dailyclose.pages.dev/")
+        s = Settings()
+        assert s.database_url.startswith("postgresql+psycopg://")
+        assert s.cors_allowed_origins == ["https://branatech.vercel.app", "https://dailyclose.pages.dev"]
 
     # -----------------------------------------------------------------------
     # Task 17: Public Route Allowlist & Retailer Session Cookie Isolation

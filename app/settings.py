@@ -8,10 +8,23 @@ No secrets are ever hardcoded here.
 
 from __future__ import annotations
 
+import json
+import sys
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _normalize_postgres_psycopg_url(url: str) -> str:
+    """Ensure bare postgres:// or postgresql:// DSNs use the installed psycopg3 driver."""
+    clean = url.strip()
+    if clean.startswith("postgres://"):
+        return "postgresql+psycopg://" + clean[len("postgres://") :]
+    if clean.startswith("postgresql://"):
+        return "postgresql+psycopg://" + clean[len("postgresql://") :]
+    return clean
 
 
 class Settings(BaseSettings):
@@ -63,17 +76,41 @@ class Settings(BaseSettings):
     # CORS: browser origins allowed to call the /api/v1 JSON API (the PWA).
     # Explicit origins only — "*" is rejected because the API accepts credentials.
     # Override with CORS_ALLOWED_ORIGINS='["https://app.example.com"]'.
-    cors_allowed_origins: list[str] = [
+    cors_allowed_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:3000",
         "http://localhost:5173",
         "http://localhost:8080",
         "http://127.0.0.1:8080",
     ]
 
+    @field_validator("database_url", "database_migration_url", mode="before")
+    @classmethod
+    def normalize_db_driver(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Database URL must be a non-empty PostgreSQL connection string.")
+        return _normalize_postgres_psycopg_url(v)
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, v: Any) -> list[str]:
+        if isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("CORS_ALLOWED_ORIGINS JSON value must be a list of origin URLs.")
+                return [str(item) for item in parsed]
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        if isinstance(v, (list, tuple)):
+            return [str(item) for item in v]
+        raise ValueError("CORS_ALLOWED_ORIGINS must be a JSON list or comma-separated list of URLs.")
+
     @field_validator("cors_allowed_origins")
     @classmethod
     def cors_origins_explicit(cls, v: list[str]) -> list[str]:
-        if any(origin.strip() == "*" for origin in v):
+        if any(origin.strip() == "*" or "*" in origin for origin in v):
             raise ValueError("CORS_ALLOWED_ORIGINS must list explicit origins; '*' is not allowed with credentials.")
         return [origin.strip().rstrip("/") for origin in v if origin.strip()]
 
@@ -101,14 +138,15 @@ class Settings(BaseSettings):
                 self.trusted_proxies.append(tip)
 
         if self.app_env.lower() == "production":
+            errors: list[str] = []
             if self.debug:
-                raise ValueError("Debug enabled not allowed in production.")
+                errors.append("DEBUG=true is not allowed in production (set DEBUG=false).")
             if not self.session_cookie_secure:
-                raise ValueError("Insecure cookie flag: session_cookie_secure must be True in production.")
+                errors.append("SESSION_COOKIE_SECURE must be true in production (set SESSION_COOKIE_SECURE=true).")
             if self.log_level.upper() == "DEBUG":
-                raise ValueError("DEBUG log level not allowed in production.")
+                errors.append("LOG_LEVEL=DEBUG is not allowed in production (use INFO/WARNING/ERROR).")
             if len(self.secret_key) < 32:
-                raise ValueError("SECRET_KEY must be at least 32 characters in production.")
+                errors.append("SECRET_KEY must be at least 32 characters in production.")
             insecure_defaults = {
                 "insecure-default-secret-key-32-chars!",
                 "default-secret-key-change-in-production-32-chars!",
@@ -128,9 +166,26 @@ class Settings(BaseSettings):
                 or "insecure-default" in sec_lower
                 or "replace_with" in sec_lower
             ):
-                raise ValueError("Default SECRET_KEY not allowed in production.")
-            if "replace_with" in self.database_url.lower() or "replace_with" in self.database_migration_url.lower():
-                raise ValueError("Placeholder password in DATABASE_URL not allowed in production.")
+                errors.append("Default/dev SECRET_KEY is not allowed in production.")
+
+            auth_lower = self.auth_log_key.strip().lower()
+            if (
+                len(self.auth_log_key.strip()) < 32
+                or auth_lower == "default-insecure-auth-log-key-32-chars-minimum!"
+                or auth_lower.startswith("default")
+                or "replace_with" in auth_lower
+            ):
+                errors.append("AUTH_LOG_KEY must be a non-default secret (>= 32 chars) in production.")
+
+            if (
+                urlsplit(self.database_url).path.rstrip("/") == "/dailyclose_demo"
+                or "replace_with" in self.database_url.lower()
+                or "replace_with" in self.database_migration_url.lower()
+            ):
+                errors.append(
+                    "Default/placeholder DATABASE_URL (dailyclose_demo / replace_with) is not allowed in production."
+                )
+
             insecure_db_passwords = {
                 "postgres",
                 "password",
@@ -148,11 +203,23 @@ class Settings(BaseSettings):
                 parsed_pw.strip().lower() in insecure_db_passwords
                 or "replace_with" in parsed_pw.lower()
             ):
-                raise ValueError("Default/weak DB password in DATABASE_URL not allowed in production.")
-            if any("*" in origin for origin in self.cors_allowed_origins):
-                raise ValueError("Wildcard CORS origins are not allowed in production.")
+                errors.append("Default/weak DB password in DATABASE_URL is not allowed in production.")
+
+            if not self.cors_allowed_origins or any("*" in origin for origin in self.cors_allowed_origins):
+                errors.append("CORS_ALLOWED_ORIGINS must specify explicit non-wildcard origin URLs in production.")
+
+            if errors:
+                raise ValueError("Production configuration invalid: " + " | ".join(errors))
         return self
 
 
 # Singleton — imported everywhere as `from app.settings import settings`
-settings = Settings()
+try:
+    settings = Settings()
+except Exception as exc:
+    print(
+        f"[FATAL] Daily Close failed startup configuration validation:\n{exc}",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise
