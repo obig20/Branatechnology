@@ -1,0 +1,311 @@
+'use client'
+
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Boxes, PackagePlus, Plus, Search, Truck, Upload } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import { Button } from '@/components/ui/button'
+import { EmptyState, ErrorState, LoadingState, Modal, PageIntro, Panel, StatusChip } from '@/components/shared'
+import { apiRequest, asArray, asRecord, formatEtb, readNumber, readText } from '@/lib/api'
+import { t, type Language } from '@/lib/i18n'
+
+const productSchema = z.object({
+  name: z.string().min(1),
+  sku: z.string().min(1),
+  sellingPrice: z.number().positive(),
+  costPrice: z.number().nonnegative(),
+  barcode: z.string().optional(),
+  openingStock: z.number().int().nonnegative(),
+})
+const receiveSchema = z.object({
+  quantity: z.number().int().positive(),
+  unitCost: z.number().nonnegative(),
+  supplierName: z.string().optional(),
+  notes: z.string().optional(),
+})
+
+type ProductValues = z.infer<typeof productSchema>
+
+export function InventoryView({ language, canSeeCost }: { language: Language; canSeeCost: boolean }) {
+  const queryClient = useQueryClient()
+  const csvInput = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [showProduct, setShowProduct] = useState(false)
+  const [receiveProduct, setReceiveProduct] = useState<Record<string, unknown> | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const inventory = useQuery({ queryKey: ['inventory-dashboard'], queryFn: () => apiRequest('/api/v1/inventory/dashboard'), retry: false })
+  const productsQuery = useQuery({ queryKey: ['inventory-products'], queryFn: () => apiRequest('/api/v1/inventory/products'), retry: false })
+  const warehousesQuery = useQuery({ queryKey: ['inventory-warehouses'], queryFn: () => apiRequest('/api/v1/inventory/warehouses'), retry: false })
+
+  const warehouses = asArray(warehousesQuery.data, 'warehouses')
+  const primaryWarehouse = warehouses.find((entry) => Boolean((entry as Record<string, unknown>)?.is_primary)) ?? warehouses[0]
+  const warehouseId = readText((primaryWarehouse && typeof primaryWarehouse === 'object' ? primaryWarehouse : {}) as Record<string, unknown>, 'id', 'warehouse_id', 'warehouseId')
+  const products = asArray(productsQuery.data, 'products', 'items')
+
+  const filtered = useMemo(() => products.filter((item) => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const term = search.trim().toLowerCase()
+    return !term || [readText(row, 'name'), readText(row, 'sku'), readText(row, 'barcode')].some((value) => value?.toLowerCase().includes(term))
+  }), [products, search])
+
+  const invalidateInventory = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-products'] }),
+      queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
+    ])
+  }
+
+  const addProduct = useMutation({
+    mutationFn: (values: ProductValues) => apiRequest('/api/v1/inventory/products', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: values.name.trim(),
+        sku: values.sku.trim(),
+        selling_price_santim: Math.round(values.sellingPrice * 100),
+        cost_price_santim: Math.round(values.costPrice * 100),
+        ...(values.barcode?.trim() ? { barcode: values.barcode.trim() } : {}),
+        initial_stock: values.openingStock,
+      }),
+    }),
+    onSuccess: async () => {
+      await invalidateInventory()
+      setShowProduct(false)
+      setNotice('Product saved cleanly.')
+    },
+  })
+
+  const receiveStock = useMutation({
+    mutationFn: (values: { productId: string; warehouseId: string | null; quantity: number; unitCost: number; supplierName?: string; notes?: string }) => {
+      const noteParts = [values.supplierName?.trim() ? `Supplier: ${values.supplierName.trim()}` : '', values.notes?.trim() ?? ''].filter(Boolean)
+      return apiRequest('/api/v1/inventory/receive-batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          idempotencyKey: `recv-${crypto.randomUUID()}`,
+          ...(values.warehouseId ? { warehouseId: values.warehouseId } : {}),
+          paymentStatus: 'paid_cash',
+          ...(noteParts.length ? { notes: noteParts.join(' · ') } : {}),
+          items: [{
+            productId: values.productId,
+            quantity: values.quantity,
+            unitCostSantim: Math.round(values.unitCost * 100),
+          }],
+        }),
+      })
+    },
+    onSuccess: async () => {
+      await invalidateInventory()
+      setReceiveProduct(null)
+      setNotice('Stock batch received into warehouse.')
+    },
+  })
+
+  const seed = useMutation({
+    mutationFn: () => apiRequest('/api/v1/inventory/seed-starter-pack', { method: 'POST', body: JSON.stringify({}) }),
+    onSuccess: async (res) => {
+      await invalidateInventory()
+      const rec = asRecord(res)
+      const count = readNumber(rec, 'products_created')
+      setNotice(rec.already_populated ? 'Starter pack already populated.' : `Sample Shop Pack loaded (${count ?? 5} products).`)
+    },
+  })
+
+  const csvImport = useMutation({
+    mutationFn: async (file: File) => {
+      const formData = new FormData()
+      formData.append('file', file)
+      return apiRequest('/api/v1/inventory/import/products', { method: 'POST', body: formData })
+    },
+    onSuccess: async (res) => {
+      await invalidateInventory()
+      const rec = asRecord(res)
+      const count = readNumber(rec, 'imported_count', 'imported')
+      setNotice(`CSV import finished (${count ?? 0} products imported).`)
+    },
+    onError: (err) => setNotice(err instanceof Error ? err.message : 'CSV import failed.'),
+  })
+
+  if (!inventory.data && !productsQuery.data && (inventory.isPending || productsQuery.isPending)) {
+    return <LoadingState label="Loading inventory from your shop…" />
+  }
+  if (!productsQuery.data && productsQuery.isError) {
+    return <><PageIntro title={t('inventory', language)} /><ErrorState error={productsQuery.error} onRetry={() => { void inventory.refetch(); void productsQuery.refetch() }} /></>
+  }
+
+  return (
+    <div className="view-stack">
+      <PageIntro
+        title={t('inventory', language)}
+        description="Know what is on your shelves and what needs attention."
+        action={canSeeCost ? (
+          <div className="row-actions">
+            <Button variant="outline" onClick={() => csvInput.current?.click()} disabled={csvImport.isPending}>
+              <Upload data-icon="inline-start" />
+              {csvImport.isPending ? 'Importing…' : 'CSV import'}
+            </Button>
+            <input
+              ref={csvInput}
+              type="file"
+              accept=".csv,text/csv"
+              className="visually-hidden"
+              aria-label="Import products CSV"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (file) csvImport.mutate(file)
+                event.target.value = ''
+              }}
+            />
+            <Button onClick={() => setShowProduct(true)}>
+              <Plus data-icon="inline-start" />
+              {t('addProduct', language)}
+            </Button>
+          </div>
+        ) : undefined}
+      />
+
+      {notice && <div className="inline-alert" role="status">{notice}<button onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
+      {inventory.isError && <div className="inline-alert" role="status">Inventory summary is unavailable; showing live catalog products.</div>}
+
+      <div className="inventory-toolbar">
+        <label className="search-control">
+          <Search aria-hidden="true" />
+          <input aria-label={t('searchInventory', language)} placeholder={t('searchInventory', language)} value={search} onChange={(event) => setSearch(event.target.value)} />
+        </label>
+        <span className="muted-count">{products.length} products</span>
+      </div>
+
+      <Panel className="table-panel">
+        {filtered.length ? (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('product', language)}</th>
+                  <th>{t('sku', language)}</th>
+                  <th>UOM</th>
+                  <th>{t('stock', language)}</th>
+                  <th>{t('price', language)}</th>
+                  {canSeeCost && <th>{t('cost', language)}</th>}
+                  {canSeeCost && <th aria-label="Actions" />}
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((item, index) => {
+                  const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                  const sellingSantim = readNumber(row, 'selling_price_santim', 'sellingPriceSantim')
+                  const selling = sellingSantim != null ? sellingSantim / 100 : readNumber(row, 'sellingPriceEtb', 'sellingPrice')
+                  const costSantim = readNumber(row, 'cost_price_santim', 'costPriceSantim')
+                  const cost = costSantim != null ? costSantim / 100 : readNumber(row, 'costPriceEtb', 'costPrice')
+                  const quantity = readNumber(row, 'total_on_hand', 'quantity', 'onHand', 'stockOnHand', 'stock')
+                  const minLevel = readNumber(row, 'min_stock_level', 'reorderLevel', 'lowStockThreshold') ?? 0
+                  const isLow = quantity != null && minLevel > 0 && quantity <= minLevel
+                  return (
+                    <tr key={String(row.id ?? row.productId ?? index)}>
+                      <td>
+                        <div className="product-cell">
+                          <span className="product-avatar"><Boxes /></span>
+                          <span>
+                            <strong>{readText(row, 'name', 'productName') ?? '—'}</strong>
+                            <small>{readText(row, 'barcode') ?? 'No barcode'}</small>
+                          </span>
+                        </div>
+                      </td>
+                      <td>{readText(row, 'sku') ?? '—'}</td>
+                      <td>{readText(row, 'base_uom', 'baseUom') ?? 'pcs'}</td>
+                      <td><StatusChip tone={isLow ? 'warning' : 'neutral'}>{quantity ?? '—'}</StatusChip></td>
+                      <td className="table-primary">{formatEtb(selling, language)}</td>
+                      {canSeeCost && <td>{formatEtb(cost, language)}</td>}
+                      {canSeeCost && (
+                        <td>
+                          <Button variant="outline" size="sm" onClick={() => setReceiveProduct(row)}>
+                            <Truck data-icon="inline-start" />{t('receiveStock', language)}
+                          </Button>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : products.length ? (
+          <EmptyState title={t('noResults', language)} />
+        ) : (
+          <EmptyState
+            title={t('emptyInventory', language)}
+            description="Add products manually, import CSV, or load 5 sample Ethiopian retail SKUs in one tap."
+            action={canSeeCost ? (
+              <Button variant="outline" onClick={() => seed.mutate()} disabled={seed.isPending}>
+                {seed.isPending ? 'Loading…' : `${t('loadSample', language)} / የሙከራ ዕቃዎችን ጫን`}
+              </Button>
+            ) : undefined}
+          />
+        )}
+      </Panel>
+      {seed.isError && <p className="form-error" role="alert">{seed.error.message}</p>}
+      <p className="fine-print">Inventory values are supplied by your shop&apos;s existing backend. Product prices are sent as integer santim.</p>
+
+      {showProduct && <ProductModal language={language} isSaving={addProduct.isPending} error={addProduct.error} onClose={() => setShowProduct(false)} onSave={(values) => addProduct.mutate(values)} />}
+      {receiveProduct && (
+        <ReceiveModal
+          language={language}
+          product={receiveProduct}
+          warehouseId={warehouseId}
+          isSaving={receiveStock.isPending}
+          error={receiveStock.error}
+          onClose={() => setReceiveProduct(null)}
+          onSave={(values) => {
+            const productId = readText(receiveProduct, 'id', 'productId')
+            if (productId) receiveStock.mutate({ productId, warehouseId, ...values })
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function ProductModal({ language, isSaving, error, onClose, onSave }: {
+  language: Language; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: ProductValues) => void
+}) {
+  const form = useForm<ProductValues>({ resolver: zodResolver(productSchema), defaultValues: { name: '', sku: '', sellingPrice: 0, costPrice: 0, barcode: '', openingStock: 0 } })
+  return (
+    <Modal title={t('addProduct', language)} onClose={onClose}>
+      <form className="form-stack" onSubmit={form.handleSubmit(onSave)}>
+        <label className="form-field"><span>{t('product', language)}</span><input {...form.register('name')} autoFocus />{form.formState.errors.name && <small>Enter a product name.</small>}</label>
+        <label className="form-field"><span>{t('sku', language)}</span><input {...form.register('sku')} />{form.formState.errors.sku && <small>Enter a SKU.</small>}</label>
+        <label className="form-field"><span>{t('barcode', language)}</span><input {...form.register('barcode')} inputMode="numeric" /></label>
+        <div className="form-row">
+          <label className="form-field"><span>{t('price', language)} (ETB)</span><input type="number" min="0.01" step="0.01" {...form.register('sellingPrice', { valueAsNumber: true })} />{form.formState.errors.sellingPrice && <small>Enter a price above zero.</small>}</label>
+          <label className="form-field"><span>{t('cost', language)} (ETB)</span><input type="number" min="0" step="0.01" {...form.register('costPrice', { valueAsNumber: true })} />{form.formState.errors.costPrice && <small>Enter a valid cost.</small>}</label>
+        </div>
+        <label className="form-field"><span>{t('initialStock', language)}</span><input type="number" min="0" step="1" {...form.register('openingStock', { valueAsNumber: true })} /></label>
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button variant="outline" type="button" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : t('saveProduct', language)}</Button></div>
+      </form>
+    </Modal>
+  )
+}
+
+function ReceiveModal({ language, product, warehouseId, isSaving, error, onClose, onSave }: {
+  language: Language; product: Record<string, unknown>; warehouseId: string | null; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: { quantity: number; unitCost: number; supplierName?: string; notes?: string }) => void
+}) {
+  const defaultCost = (readNumber(product, 'cost_price_santim', 'costPriceSantim') ?? 0) / 100
+  const form = useForm<{ quantity: number; unitCost: number; supplierName?: string; notes?: string }>({ resolver: zodResolver(receiveSchema), defaultValues: { quantity: 1, unitCost: defaultCost, supplierName: '', notes: '' } })
+  return (
+    <Modal title={`${t('receiveStock', language)} · ${readText(product, 'name', 'productName') ?? 'Product'}`} onClose={onClose}>
+      <form className="form-stack" onSubmit={form.handleSubmit(onSave)}>
+        <label className="form-field"><span>Quantity received</span><input type="number" min="1" step="1" {...form.register('quantity', { valueAsNumber: true })} /></label>
+        <label className="form-field"><span>Unit cost (ETB)</span><input type="number" min="0" step="0.01" {...form.register('unitCost', { valueAsNumber: true })} /></label>
+        <label className="form-field"><span>Supplier name (optional)</span><input {...form.register('supplierName')} /></label>
+        <label className="form-field"><span>Notes (optional)</span><textarea rows={2} {...form.register('notes')} /></label>
+        {!warehouseId && <p className="form-hint">Using your shop&apos;s primary warehouse on the server.</p>}
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}><PackagePlus data-icon="inline-start" />{isSaving ? 'Saving…' : 'Receive stock'}</Button></div>
+      </form>
+    </Modal>
+  )
+}

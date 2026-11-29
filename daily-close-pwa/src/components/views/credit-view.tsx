@@ -1,0 +1,372 @@
+'use client'
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowDownLeft, MessageCircle, Plus, Search, SlidersHorizontal, Wallet } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { Button } from '@/components/ui/button'
+import { EmptyState, ErrorState, LoadingState, Modal, PageIntro, Panel, StatusChip, useOnline } from '@/components/shared'
+import { ApiError, apiRequest, asArray, asRecord, formatEtb, readNumber, readText } from '@/lib/api'
+import { enqueueOperation } from '@/lib/offline/database'
+import { normalizeEthiopianPhone } from '@/printer'
+import { t, type Language } from '@/lib/i18n'
+
+const customerSchema = z.object({ name: z.string().min(2), phone: z.string().min(6), creditLimit: z.number().positive() })
+const repaymentSchema = z.object({ amount: z.number().positive(), method: z.enum(['cash', 'telebirr', 'cbe_birr']), reference: z.string().optional() })
+const creditLimitSchema = z.object({ creditLimit: z.number().nonnegative() })
+
+type CustomerValues = z.infer<typeof customerSchema>
+type RepaymentValues = z.infer<typeof repaymentSchema>
+type CreditLimitValues = z.infer<typeof creditLimitSchema>
+type RepaymentReceiptData = { customerName: string; customerPhone?: string; amount: number; method: RepaymentValues['method']; reference: string | null; requestId: string; status: 'confirmed' | 'pending' }
+
+const SAMPLE_SMS_TELEBIRR = 'You have received ETB 1,250.00 from Abebe Bikila (0911223344) on 29/11/2026. Transaction ID: BKL78945612.'
+const SAMPLE_SMS_CBE = 'Dear Customer, Your account 1000123456789 has been Credited with ETB 2,400.00 Ref: FT26333ABCD9.'
+
+export function CreditView({ language, shopName = 'Daily Close', canManageCredit = false }: { language: Language; shopName?: string; canManageCredit?: boolean }) {
+  const queryClient = useQueryClient()
+  const online = useOnline()
+  const [search, setSearch] = useState('')
+  const [addOpen, setAddOpen] = useState(false)
+  const [limitCustomer, setLimitCustomer] = useState<Record<string, unknown> | null>(null)
+  const [repaymentCustomer, setRepaymentCustomer] = useState<Record<string, unknown> | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [repaymentReceipt, setRepaymentReceipt] = useState<RepaymentReceiptData | null>(null)
+
+  const customersQuery = useQuery({ queryKey: ['retailers'], queryFn: () => apiRequest('/api/v1/shops/overdue'), retry: false })
+  const customers = asArray(customersQuery.data, 'retailers', 'customers', 'items')
+
+  const filtered = useMemo(() => customers.filter((item) => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const term = search.trim().toLowerCase()
+    return !term || [readText(row, 'name'), readText(row, 'businessName'), readText(row, 'phone')].some((value) => value?.toLowerCase().includes(term))
+  }), [customers, search])
+
+  const invalidateCredit = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['retailers'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
+      queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+      queryClient.invalidateQueries({ queryKey: ['offline-outbox'] }),
+    ])
+  }
+
+  const addCustomer = useMutation({
+    mutationFn: (values: CustomerValues) => apiRequest('/api/v1/retailers', {
+      method: 'POST',
+      body: JSON.stringify({ name: values.name.trim(), phone: values.phone.trim(), creditLimitEtb: values.creditLimit }),
+    }),
+    onSuccess: async () => {
+      await invalidateCredit()
+      setAddOpen(false)
+      setNotice('Customer saved by the server.')
+    },
+  })
+
+  const updateLimit = useMutation({
+    mutationFn: (values: { customerId: string; creditLimitEtb: number }) => apiRequest(`/api/v1/retailers/${encodeURIComponent(values.customerId)}/credit-limit`, {
+      method: 'PATCH',
+      body: JSON.stringify({ creditLimitEtb: values.creditLimitEtb }),
+    }),
+    onSuccess: async () => {
+      await invalidateCredit()
+      setLimitCustomer(null)
+      setNotice('Credit limit updated by the server.')
+    },
+  })
+
+  const repayment = useMutation({
+    mutationFn: async (variables: { customerId: string; customerName: string; customerPhone?: string; values: RepaymentValues; idempotencyKey: string }) => {
+      const payload = {
+        idempotencyKey: variables.idempotencyKey,
+        shopId: variables.customerId,
+        amount: variables.values.amount,
+        paymentMethod: variables.values.method,
+        ...(variables.values.reference?.trim() ? { reference: variables.values.reference.trim() } : {}),
+      }
+      try {
+        return {
+          status: 'confirmed' as const,
+          result: await apiRequest('/api/v1/credits/repayments', { method: 'POST', body: JSON.stringify(payload) }),
+          payload,
+        }
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 0) && online) throw error
+        await enqueueOperation({ kind: 'repayment', idempotencyKey: variables.idempotencyKey, payload })
+        return { status: 'pending' as const, result: null, payload }
+      }
+    },
+    onSuccess: async ({ status, result }, variables) => {
+      await invalidateCredit()
+      const record = asRecord(result)
+      const amountSantim = readNumber(record, 'amountSantim', 'amount_santim', 'amountPaidSantim')
+      setRepaymentReceipt({
+        customerName: variables.customerName,
+        customerPhone: variables.customerPhone,
+        amount: readNumber(record, 'amountEtb', 'amount', 'amountPaidEtb') ?? (amountSantim != null ? amountSantim / 100 : variables.values.amount),
+        method: variables.values.method,
+        reference: readText(record, 'reference', 'repaymentReference', 'repaymentId', 'id'),
+        requestId: variables.idempotencyKey,
+        status,
+      })
+      setRepaymentCustomer(null)
+      setNotice(status === 'confirmed' ? 'Repayment recorded by the server.' : 'Repayment saved offline and is awaiting server confirmation.')
+    },
+  })
+
+  const createShareLink = useMutation({
+    mutationFn: async (customerId: string) => apiRequest(`/api/v1/retailers/${encodeURIComponent(customerId)}/share-link`),
+    onSuccess: (result, customerId) => {
+      const record = asRecord(result)
+      const url = readText(record, 'shareUrl', 'url', 'link')
+      if (!url) { setNotice('The service did not return a statement URL.'); return }
+      const customer = customers.find((item) => {
+        const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+        return readText(row, 'id', 'retailerId') === customerId
+      })
+      const row = customer && typeof customer === 'object' ? customer as Record<string, unknown> : {}
+      const message = `የእርስዎ የሂሳብ መግለጫ / Your shop balance statement: ${url}\nIf anything looks wrong, please contact the shop before confirming.`
+      const waPhone = normalizeEthiopianPhone(readText(row, 'phone'))
+      window.open(`https://wa.me/${waPhone ?? ''}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer')
+      setNotice('Secure balance statement opened for WhatsApp sharing.')
+    },
+    onError: (error) => setNotice(error instanceof Error ? error.message : 'Could not create a statement link.'),
+  })
+
+  if (customersQuery.isPending) return <LoadingState label="Loading customer balances…" />
+  if (customersQuery.isError) return <><PageIntro title={t('credit', language)} /><ErrorState error={customersQuery.error} onRetry={() => void customersQuery.refetch()} /></>
+
+  const totalDue = customers.reduce<number>((sum, item) => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const santim = readNumber(row, 'outstandingBalanceSantim', 'balanceDueSantim')
+    return sum + (santim != null ? santim / 100 : readNumber(row, 'owed', 'outstandingBalanceEtb', 'balanceDueEtb', 'balanceDue') ?? 0)
+  }, 0)
+
+  return (
+    <div className="view-stack">
+      <PageIntro title={t('credit', language)} description="Keep retailer balances clear, with repayments tied to the customer ledger." action={<Button onClick={() => setAddOpen(true)}><Plus data-icon="inline-start" />{t('addCustomer', language)}</Button>} />
+      <div className="credit-summary">
+        <Panel className="credit-total-card"><span className="summary-icon"><Wallet /></span><span><small>Outstanding across customers</small><strong>{formatEtb(totalDue, language)}</strong></span></Panel>
+        <Panel className="credit-summary-note"><strong>Customer balances stay private</strong><p>Shared statements use HMAC-SHA256 signed URLs returned by your backend.</p></Panel>
+      </div>
+      {notice && <div className="inline-alert" role="status">{notice}<button onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
+      <div className="inventory-toolbar"><label className="search-control"><Search aria-hidden="true" /><input aria-label="Search customers" placeholder="Search by name or phone" value={search} onChange={(event) => setSearch(event.target.value)} /></label><span className="muted-count">{customers.length} customers</span></div>
+      <Panel className="table-panel">
+        {filtered.length ? (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead><tr><th>{t('customer', language)}</th><th>{t('phone', language)}</th><th>{t('balance', language)}</th><th>{t('limit', language)}</th><th>{t('utilization', language)}</th><th aria-label="Actions" /></tr></thead>
+              <tbody>
+                {filtered.map((item, index) => {
+                  const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                  const balanceSantim = readNumber(row, 'outstandingBalanceSantim', 'balanceDueSantim')
+                  const limitSantim = readNumber(row, 'creditLimitSantim', 'credit_limit_santim')
+                  const balance = balanceSantim != null ? balanceSantim / 100 : readNumber(row, 'owed', 'outstandingBalanceEtb', 'balanceDueEtb', 'balanceDue')
+                  const limit = limitSantim != null ? limitSantim / 100 : readNumber(row, 'creditLimitEtb', 'creditLimit')
+                  const overdueDays = readNumber(row, 'overdueDays') ?? 0
+                  const utilization = balance != null && limit && limit > 0 ? Math.min(100, Math.round(balance / limit * 100)) : null
+                  const id = readText(row, 'id', 'retailerId') ?? ''
+                  return (
+                    <tr key={id || index}>
+                      <td>
+                        <div className="customer-cell">
+                          <span className="customer-initial">{(readText(row, 'name', 'businessName') ?? 'C').slice(0, 1).toUpperCase()}</span>
+                          <span>
+                            <strong>{readText(row, 'name', 'businessName') ?? '—'}</strong>
+                            <small>{overdueDays > 0 ? `${overdueDays}d overdue` : 'Retail customer'}</small>
+                          </span>
+                        </div>
+                      </td>
+                      <td>{readText(row, 'phone') ?? '—'}</td>
+                      <td className="table-primary">{formatEtb(balance, language)}</td>
+                      <td>{formatEtb(limit, language)}</td>
+                      <td>
+                        {utilization == null ? '—' : (
+                          <div className="utilization">
+                            <div className="utilization-track"><span style={{ width: `${utilization}%` }} /></div>
+                            <small>{utilization}%</small>
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="outline" size="sm" onClick={() => setRepaymentCustomer(row)}><ArrowDownLeft data-icon="inline-start" />{t('recordRepayment', language)}</Button>
+                          <Button variant="ghost" size="icon" aria-label={`Share statement for ${readText(row, 'name', 'businessName') ?? 'customer'}`} onClick={() => createShareLink.mutate(id)} disabled={!id || createShareLink.isPending}><MessageCircle /></Button>
+                          {canManageCredit && <Button variant="ghost" size="icon" aria-label={`Adjust credit limit for ${readText(row, 'name', 'businessName') ?? 'customer'}`} onClick={() => setLimitCustomer(row)}><SlidersHorizontal /></Button>}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : customers.length ? <EmptyState title={t('noResults', language)} /> : <EmptyState title={t('emptyCustomers', language)} description={t('noCreditHistory', language)} action={<Button variant="outline" onClick={() => setAddOpen(true)}>{t('addCustomer', language)}</Button>} />}
+      </Panel>
+      {addOpen && <CustomerModal language={language} isSaving={addCustomer.isPending} error={addCustomer.error} onClose={() => setAddOpen(false)} onSave={(values) => addCustomer.mutate(values)} />}
+      {limitCustomer && <CreditLimitModal customer={limitCustomer} language={language} isSaving={updateLimit.isPending} error={updateLimit.error} onClose={() => setLimitCustomer(null)} onSave={(creditLimitEtb) => { const customerId = readText(limitCustomer, 'id', 'retailerId'); if (customerId) updateLimit.mutate({ customerId, creditLimitEtb }) }} />}
+      {repaymentCustomer && (
+        <RepaymentModal
+          customer={repaymentCustomer}
+          language={language}
+          isSaving={repayment.isPending}
+          error={repayment.error}
+          online={online}
+          onClose={() => setRepaymentCustomer(null)}
+          onSave={(values) => {
+            const customerId = readText(repaymentCustomer, 'id', 'retailerId')
+            if (!customerId) return
+            repayment.mutate({
+              customerId,
+              customerName: readText(repaymentCustomer ?? {}, 'name', 'businessName') ?? 'Customer',
+              customerPhone: readText(repaymentCustomer ?? {}, 'phone') ?? undefined,
+              values,
+              idempotencyKey: `repay-${crypto.randomUUID()}`,
+            })
+          }}
+        />
+      )}
+      {repaymentReceipt && <RepaymentReceiptModal receipt={repaymentReceipt} shopName={shopName} language={language} onClose={() => setRepaymentReceipt(null)} />}
+    </div>
+  )
+}
+
+function CustomerModal({ language, isSaving, error, onClose, onSave }: { language: Language; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: CustomerValues) => void }) {
+  const form = useForm<CustomerValues>({ resolver: zodResolver(customerSchema), defaultValues: { name: '', phone: '', creditLimit: 0 } })
+  return (
+    <Modal title={t('addCustomer', language)} onClose={onClose}>
+      <form className="form-stack" onSubmit={form.handleSubmit(onSave)}>
+        <label className="form-field"><span>{t('customer', language)}</span><input {...form.register('name')} autoFocus />{form.formState.errors.name && <small>Enter the customer&apos;s name.</small>}</label>
+        <label className="form-field"><span>{t('phone', language)}</span><input {...form.register('phone')} inputMode="tel" autoComplete="tel" />{form.formState.errors.phone && <small>Enter a valid phone number.</small>}</label>
+        <label className="form-field"><span>{t('limit', language)} (ETB)</span><input type="number" min="0.01" step="0.01" {...form.register('creditLimit', { valueAsNumber: true })} />{form.formState.errors.creditLimit && <small>Enter a positive credit limit.</small>}</label>
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : t('save', language)}</Button></div>
+      </form>
+    </Modal>
+  )
+}
+
+function CreditLimitModal({ customer, language, isSaving, error, onClose, onSave }: { customer: Record<string, unknown>; language: Language; isSaving: boolean; error: unknown; onClose: () => void; onSave: (value: number) => void }) {
+  const currentSantim = readNumber(customer, 'creditLimitSantim', 'credit_limit_santim')
+  const current = currentSantim != null ? currentSantim / 100 : readNumber(customer, 'creditLimitEtb', 'creditLimit') ?? 0
+  const form = useForm<CreditLimitValues>({ resolver: zodResolver(creditLimitSchema), defaultValues: { creditLimit: current } })
+  return (
+    <Modal title={`Adjust credit limit · ${readText(customer, 'name', 'businessName') ?? ''}`} onClose={onClose}>
+      <form className="form-stack" onSubmit={form.handleSubmit(({ creditLimit }) => onSave(creditLimit))}>
+        <label className="form-field"><span>{t('limit', language)} (ETB)</span><input type="number" min="0" step="0.01" {...form.register('creditLimit', { valueAsNumber: true })} /><small>Set to zero to stop new credit sales while retaining the account history.</small></label>
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : t('save', language)}</Button></div>
+      </form>
+    </Modal>
+  )
+}
+
+function RepaymentModal({ customer, language, isSaving, error, online, onClose, onSave }: { customer: Record<string, unknown>; language: Language; isSaving: boolean; error: unknown; online: boolean; onClose: () => void; onSave: (values: RepaymentValues) => void }) {
+  const [verifiedKey, setVerifiedKey] = useState('')
+  const [verificationMessage, setVerificationMessage] = useState('')
+  const form = useForm<RepaymentValues>({ resolver: zodResolver(repaymentSchema), defaultValues: { amount: 0, method: 'cash', reference: '' } })
+  const amount = form.watch('amount')
+  const method = form.watch('method')
+  const reference = form.watch('reference') ?? ''
+  const verificationKey = `${method}:${amount}:${reference.trim()}`
+  const balanceSantim = readNumber(customer, 'outstandingBalanceSantim', 'balanceDueSantim')
+  const balance = balanceSantim != null ? balanceSantim / 100 : readNumber(customer, 'owed', 'outstandingBalanceEtb', 'balanceDueEtb', 'balanceDue')
+
+  const verifyDigital = useMutation({
+    mutationFn: (variables: { key: string; receipt: string; amount: number }) => apiRequest('/api/v1/payments/verify-digital', {
+      method: 'POST',
+      body: JSON.stringify({ receiptTextOrReference: variables.receipt, expectedAmountEtb: variables.amount }),
+    }),
+    onSuccess: (result, variables) => {
+      const level = readText(asRecord(result), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase()
+      if (level === 'L2') { setVerifiedKey(variables.key); setVerificationMessage('L2 receipt confirmed by the server.') }
+      else setVerificationMessage(level === 'L4' || level === 'PENDING' ? 'Receipt is pending review; it is not verified yet.' : `Receipt status: ${level ?? 'unconfirmed'}.`)
+    },
+    onError: (verifyError) => setVerificationMessage(verifyError instanceof ApiError && verifyError.status === 409 ? 'Duplicate receipt detected. No repayment has been recorded.' : verifyError instanceof Error ? verifyError.message : 'Receipt verification failed.'),
+  })
+  const verificationLevel = readText(asRecord(verifyDigital.data), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase()
+  const duplicateReceipt = (verifyDigital.error instanceof ApiError && verifyDigital.error.status === 409) || verificationLevel === 'DUPLICATE'
+  const canSubmit = method === 'cash' || (online && verifiedKey === verificationKey)
+
+  const submit = form.handleSubmit((values) => {
+    if (balance != null && balance > 0 && values.amount > balance) { form.setError('amount', { message: 'Repayment cannot exceed the current balance.' }); return }
+    if (values.method !== 'cash' && (!online || verifiedKey !== verificationKey)) { setVerificationMessage('Verify this digital receipt at L2 before recording the repayment.'); return }
+    onSave(values)
+  })
+
+  return (
+    <Modal title={`${t('recordRepayment', language)} · ${readText(customer, 'name', 'businessName') ?? ''}`} onClose={onClose}>
+      <form className="form-stack" onSubmit={submit}>
+        <div className="repayment-balance"><span>Current balance</span><strong>{formatEtb(balance, language)}</strong></div>
+        <label className="form-field"><span>{t('amount', language)}</span><input type="number" min="0.01" step="0.01" max={balance && balance > 0 ? balance : undefined} {...form.register('amount', { valueAsNumber: true, onChange: () => setVerifiedKey('') })} />{form.formState.errors.amount && <small>{form.formState.errors.amount.message ?? 'Enter a positive amount.'}</small>}</label>
+        <label className="form-field"><span>{t('paymentMethod', language)}</span><select {...form.register('method', { onChange: () => setVerifiedKey('') })}><option value="cash">Cash</option><option value="telebirr">Telebirr</option><option value="cbe_birr">CBE Birr</option></select></label>
+        <label className="form-field"><span>Receipt reference {method === 'cash' && <small>(optional)</small>}</span><input {...form.register('reference', { onChange: () => setVerifiedKey('') })} /></label>
+        {method !== 'cash' && (
+          <div className="digital-verify">
+            <div className="row-actions" style={{ justifyContent: 'flex-start' }}>
+              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_TELEBIRR); form.setValue('amount', 1250); setVerifiedKey('') }}>Sample 127 Telebirr</Button>
+              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_CBE); form.setValue('amount', 2400); setVerifiedKey('') }}>Sample CBE SMS</Button>
+            </div>
+            <Button type="button" variant="outline" onClick={() => verifyDigital.mutate({ key: verificationKey, receipt: reference.trim(), amount: Number(amount) })} disabled={!online || verifyDigital.isPending || !reference.trim() || Number(amount) <= 0}>
+              {verifyDigital.isPending ? 'Verifying…' : 'Verify digital receipt'}
+            </Button>
+            <span className="form-hint">A digital repayment is recorded only after an L2 verification.</span>
+          </div>
+        )}
+        {verificationMessage && <p className={duplicateReceipt ? 'form-error' : 'form-hint'} role={duplicateReceipt ? 'alert' : 'status'}>{verificationMessage}</p>}
+        {!online && <p className="form-hint">Cash repayments can be queued offline. The server balance will change only after confirmation.</p>}
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving || !canSubmit}>{isSaving ? 'Saving…' : t('recordRepayment', language)}</Button></div>
+      </form>
+    </Modal>
+  )
+}
+
+function RepaymentReceiptModal({ receipt, shopName, language, onClose }: { receipt: RepaymentReceiptData; shopName: string; language: Language; onClose: () => void }) {
+  const waPhone = normalizeEthiopianPhone(receipt.customerPhone) ?? ''
+  const recorded = receipt.status === 'confirmed'
+  const method = receipt.method === 'telebirr' ? 'Telebirr / ቴሌብር' : receipt.method === 'cbe_birr' ? 'CBE Birr / ሲቢኢ ብር' : 'Cash / ጥሬ ገንዘብ'
+  const referenceLine = receipt.reference
+    ? `Reference / ማጣቀሻ: ${receipt.reference}`
+    : `Request ID / የጥያቄ መለያ: ${receipt.requestId}`
+  const statusLine = recorded
+    ? 'Recorded by server / በሰርቨሩ ተመዝግቧል'
+    : 'Pending server confirmation / የሰርቨር ማረጋገጫ ይጠብቃል'
+  const whatsappText = [
+    shopName,
+    'REPAYMENT RECEIPT / የክፍያ ደረሰኝ',
+    `Customer / ደንበኛ: ${receipt.customerName}`,
+    `Amount / መጠን: ${formatEtb(receipt.amount, language)}`,
+    `Method / የክፍያ ዘዴ: ${method}`,
+    referenceLine,
+    statusLine,
+    t('internalSlip', language),
+  ].join('\n')
+
+  return (
+    <Modal title={recorded ? 'Repayment recorded' : 'Repayment pending sync'} onClose={onClose}>
+      <div className="receipt-print" aria-hidden="true">
+        <strong>{shopName}</strong><span>DAILY CLOSE · 58 mm</span><span>REPAYMENT / የክፍያ ደረሰኝ</span>
+        <span>{receipt.customerName}</span><span>{formatEtb(receipt.amount, language)}</span><span>{method}</span>
+        <span>{receipt.reference ?? receipt.requestId}</span><span>{statusLine}</span>
+        <small>{t('internalSlip', language)}</small>
+      </div>
+      <div className="receipt-paper">
+        <div className="receipt-brand">{shopName}</div>
+        <div className="receipt-reference">REPAYMENT / የክፍያ ደረሰኝ</div>
+        <div>{receipt.customerName}</div>
+        <div className="receipt-total"><span>Amount / መጠን</span><strong>{formatEtb(receipt.amount, language)}</strong></div>
+        <div>{method}</div>
+        <div>{referenceLine}</div>
+        <p>{statusLine}</p>
+        <small>{t('internalSlip', language)}</small>
+      </div>
+      <div className="modal-actions">
+        <Button variant="outline" onClick={() => window.print()}>{t('printReceipt', language)}</Button>
+        <Button onClick={() => window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(whatsappText)}`, '_blank', 'noopener,noreferrer')}>{t('whatsappReceipt', language)}</Button>
+      </div>
+    </Modal>
+  )
+}
