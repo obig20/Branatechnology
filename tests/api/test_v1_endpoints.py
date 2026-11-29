@@ -513,6 +513,75 @@ class TestPublicBalances:
         authenticate_client(client, db_session, o2)
         assert client.get(f"/api/v1/public/balances/{shop.id}").status_code == 404
 
+    def test_signed_share_link_allows_anonymous_view_confirm_and_dispute(self, client, db_session, tenant, owner, shop):
+        inv = _invoice(db_session, tenant, owner, shop, amount_santim=750_000, due_in_days=-2)
+
+        # Other tenant cannot mint share link for Tenant A's customer
+        t2 = Tenant(id=uuid.uuid4(), name="Other2", created_at=_now())
+        db_session.add(t2)
+        db_session.flush()
+        set_tenant(db_session, t2.id)
+        o2 = User(id=uuid.uuid4(), tenant_id=t2.id, role="owner", display_name="O2b", created_at=_now())
+        db_session.add(o2)
+        db_session.flush()
+        authenticate_client(client, db_session, o2)
+        assert client.get(f"/api/v1/retailers/{shop.id}/share-link").status_code == 404
+
+        # Owner mints signed share link
+        authenticate_client(client, db_session, owner)
+        share_resp = client.get(f"/api/v1/retailers/{shop.id}/share-link")
+        assert share_resp.status_code == 200
+        share_body = share_resp.json()
+        sig = share_body["sig"]
+        assert len(sig) == 64
+        assert share_body["sharePath"] == f"/#/shop/{shop.id}?sig={sig}"
+        assert share_body["shareUrl"].endswith(share_body["sharePath"])
+
+        # Clear auth — simulate customer opening WhatsApp link anonymously
+        client.cookies.clear()
+        client.headers.pop("x-csrf-token", None)
+
+        # Missing sig -> 404; invalid/tampered/empty sig -> uniform 401 (no IDOR enumeration)
+        assert client.get(f"/api/v1/public/balances/{shop.id}").status_code == 404
+        assert client.get(f"/api/v1/public/balances/{shop.id}?sig=").status_code == 401
+        r_bad_existing = client.get(f"/api/v1/public/balances/{shop.id}?sig=deadbeef")
+        r_bad_unknown = client.get(f"/api/v1/public/balances/{uuid.uuid4()}?sig=deadbeef")
+        assert r_bad_existing.status_code == 401
+        assert r_bad_unknown.status_code == 401
+        assert r_bad_existing.json() == r_bad_unknown.json()
+        assert client.post(f"/api/v1/public/balances/{shop.id}/confirm?sig=deadbeef").status_code == 401
+
+        # Valid signed link allows view without login
+        r_ok = client.get(f"/api/v1/public/balances/{shop.id}?sig={sig}")
+        assert r_ok.status_code == 200
+        assert r_ok.json()["shopId"] == str(shop.id)
+        assert r_ok.json()["owed"] == 7500.0
+
+        # Valid signed link ignores unrelated tenant cookies (cookie isolation)
+        authenticate_client(client, db_session, o2)
+        r_isolated = client.get(f"/api/v1/public/balances/{shop.id}?sig={sig}")
+        assert r_isolated.status_code == 200
+        assert r_isolated.json()["shopId"] == str(shop.id)
+        client.cookies.clear()
+        client.headers.pop("x-csrf-token", None)
+
+        # Anonymous confirm creates NO PaymentLine (Rule 2) and logs event
+        r_confirm = client.post(f"/api/v1/public/balances/{shop.id}/confirm?sig={sig}")
+        assert r_confirm.status_code == 200 and r_confirm.json() == {"ok": True}
+        set_tenant(db_session, tenant.id)
+        assert db_session.execute(select(PaymentLine)).first() is None
+        assert len(_events(db_session, tenant, "retailer.balance_confirmed")) == 1
+
+        # Anonymous dispute marks open invoice DISPUTED
+        r_dispute = client.post(
+            f"/api/v1/public/balances/{shop.id}/dispute?sig={sig}",
+            json={"reason_code": "WRONG_AMOUNT", "explanation": "Already paid 500 ETB cash"},
+        )
+        assert r_dispute.status_code == 200 and r_dispute.json() == {"ok": True}
+        db_session.refresh(inv)
+        assert inv.state == InvoiceState.DISPUTED.value
+        assert _events(db_session, tenant, "retailer.balance_disputed")
+
     def test_confirm_is_single_use_creates_no_payment_and_logs(self, client, db_session, tenant, owner, shop):
         _invoice(db_session, tenant, owner, shop)
         raw = self._token(db_session, tenant, shop)

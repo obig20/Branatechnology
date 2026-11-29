@@ -214,3 +214,43 @@ def test_csv_product_import_validation_and_error_handling(auth_client: TestClien
     assert data["imported_count"] == 1
     assert data["failed_count"] == 2
     assert len(data["errors"]) == 2
+
+
+def test_seed_starter_pack_owner_rbac_and_idempotent(
+    client: TestClient, db_session: Session, tenant_a, owner_user_a: User, cashier_user_a: User
+):
+    from sqlalchemy import select
+    from app.kernel.models import Retailer
+
+    # Cashier is forbidden (Owner RBAC required)
+    authenticate_client(client, db_session, cashier_user_a)
+    r_cashier = client.post("/api/v1/inventory/seed-starter-pack")
+    assert r_cashier.status_code == 403
+
+    # Owner populates 5 SKUs + 2 customers on empty shop
+    authenticate_client(client, db_session, owner_user_a)
+    r_seed = client.post("/api/v1/inventory/seed-starter-pack")
+    assert r_seed.status_code == 200
+    body = r_seed.json()
+    assert body["ok"] is True
+    assert body["already_populated"] is False
+    assert body["products_created"] == 5
+    assert body["customers_created"] == 2
+    assert len(body["products"]) == 5
+    for p in body["products"]:
+        assert p["barcode"]
+        assert p["selling_price_santim"] > p["cost_price_santim"] > 0
+        assert p["total_on_hand"] > 0
+
+    set_tenant(db_session, tenant_a.id)
+    customers = db_session.execute(select(Retailer).where(Retailer.tenant_id == tenant_a.id)).scalars().all()
+    assert len(customers) == 2
+
+    # Second call is idempotent (products > 0 -> skipped)
+    r_repeat = client.post("/api/v1/inventory/seed-starter-pack")
+    assert r_repeat.status_code == 200
+    repeat_body = r_repeat.json()
+    assert repeat_body["ok"] is True
+    assert repeat_body["already_populated"] is True
+    assert repeat_body["products_created"] == 0
+    assert repeat_body["customers_created"] == 0

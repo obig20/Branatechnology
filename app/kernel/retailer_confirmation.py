@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.importers.base import parse_amount_santim, parse_statement_date
@@ -60,6 +60,77 @@ class TokenAlreadyUsedError(TokenError):
 def hash_token(raw_token: str) -> str:
     """Return SHA-256 hash of raw token string."""
     return hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
+
+
+def sign_retailer_balance_link(
+    *,
+    retailer_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    secret_key: str,
+) -> str:
+    """Generate a deterministic HMAC-SHA256 query signature for `/#/shop/{retailer_id}?sig=...`."""
+    msg = f"retailer-balance:{tenant_id}:{retailer_id}".encode("utf-8")
+    return hmac.new(secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_retailer_balance_signature(
+    *,
+    retailer_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    signature: str | None,
+    secret_key: str,
+) -> bool:
+    """Constant-time verification of a signed public customer statement query token."""
+    if not signature or not signature.strip():
+        return False
+    expected = sign_retailer_balance_link(
+        retailer_id=retailer_id,
+        tenant_id=tenant_id,
+        secret_key=secret_key,
+    )
+    return hmac.compare_digest(expected, signature.strip().lower())
+
+
+def lookup_retailer_scope(
+    session: Session,
+    *,
+    retailer_id: uuid.UUID,
+) -> tuple[uuid.UUID, uuid.UUID, str] | None:
+    """
+    Look up `(retailer_id, tenant_id, name)` via SECURITY DEFINER function
+    (`lookup_retailer_for_signed_link` owned by `auth_lookup_role`) when running
+    under PostgreSQL RLS, or via direct query on non-PostgreSQL backends.
+    Callers MUST verify the HMAC signature before calling `set_tenant()`.
+    """
+    if session.bind and session.bind.dialect.name == "postgresql":
+        row = (
+            session.execute(
+                text(
+                    "SELECT id, tenant_id, name FROM lookup_retailer_for_signed_link(:rid)"
+                ),
+                {"rid": str(retailer_id)},
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            return None
+        rid = row["id"] if isinstance(row["id"], uuid.UUID) else uuid.UUID(str(row["id"]))
+        tid = (
+            row["tenant_id"]
+            if isinstance(row["tenant_id"], uuid.UUID)
+            else uuid.UUID(str(row["tenant_id"]))
+        )
+        return rid, tid, str(row["name"] or "")
+
+    row = session.execute(
+        select(Retailer.id, Retailer.tenant_id, Retailer.name).where(
+            Retailer.id == retailer_id
+        )
+    ).first()
+    if not row:
+        return None
+    return row[0], row[1], str(row[2] or "")
 
 
 def create_retailer_confirmation_token(

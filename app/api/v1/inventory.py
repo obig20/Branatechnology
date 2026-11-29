@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import ApiPrincipal, api_auth
+from app.api.v1.deps import ApiPrincipal, api_auth, api_owner
 from app.inventory.analytics import (
     detect_dead_stock,
     get_category_profitability,
@@ -63,7 +63,9 @@ from app.inventory.service import (
     transfer_stock,
 )
 from app.kernel.db import get_session
-from app.kernel.models import Product, StockLevel, StockMovement
+from app.kernel.events import append_event
+from app.kernel.models import Product, Retailer, StockLevel, StockMovement
+from app.kernel.tenant import set_tenant
 from app.settings import settings
 
 
@@ -839,4 +841,208 @@ async def import_products_csv(
         "imported_count": imported_count,
         "failed_count": len(errors),
         "errors": errors[:50],  # Return up to first 50 errors
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1-Tap Sample Ethiopian Shop Starter Pack (Owner RBAC, Idempotent)
+# ---------------------------------------------------------------------------
+_STARTER_PRODUCTS: tuple[dict[str, Any], ...] = (
+    {
+        "sku": "OIL-5L",
+        "name": "Sunflower Cooking Oil 5L",
+        "barcode": "6001234567890",
+        "base_uom": "jerrycan",
+        "cost_price_santim": 95000,
+        "selling_price_santim": 120000,
+        "initial_stock": 24,
+        "min_stock_level": 6,
+    },
+    {
+        "sku": "SUGAR-50KG",
+        "name": "Wonji White Sugar 50kg",
+        "barcode": "6009876543210",
+        "base_uom": "sack",
+        "cost_price_santim": 580000,
+        "selling_price_santim": 650000,
+        "initial_stock": 10,
+        "min_stock_level": 3,
+    },
+    {
+        "sku": "RICE-25KG",
+        "name": "Basmati Rice 25kg Bag",
+        "barcode": "6005554443330",
+        "base_uom": "bag",
+        "cost_price_santim": 290000,
+        "selling_price_santim": 380000,
+        "initial_stock": 15,
+        "min_stock_level": 5,
+    },
+    {
+        "sku": "SOAP-BOX",
+        "name": "Laundry Soap Box (24pcs)",
+        "barcode": "6001112223330",
+        "base_uom": "box",
+        "cost_price_santim": 125000,
+        "selling_price_santim": 180000,
+        "initial_stock": 30,
+        "min_stock_level": 8,
+    },
+    {
+        "sku": "MILK-1L",
+        "name": "Shola UHT Milk 1L Pack",
+        "barcode": "6004443332220",
+        "base_uom": "pack",
+        "cost_price_santim": 9500,
+        "selling_price_santim": 13000,
+        "initial_stock": 48,
+        "min_stock_level": 12,
+    },
+)
+
+_STARTER_CUSTOMERS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "Kebede Mini Market",
+        "phone": "+251911234567",
+        "credit_limit_santim": 15000000,
+    },
+    {
+        "name": "Selam Grocery",
+        "phone": "+251922555010",
+        "credit_limit_santim": 8000000,
+    },
+)
+
+
+@router.post("/seed-starter-pack")
+def seed_starter_pack(
+    principal: ApiPrincipal = Depends(api_owner),
+    session: Session = Depends(get_session),
+):
+    """
+    Populate 5 realistic Ethiopian retail SKUs (with barcodes, santim cost/selling prices,
+    and initial stock) plus 2 sample credit customers when a new shop has 0 products.
+    Owner-only and idempotent across repeated invocations.
+    """
+    tenant_id = principal.tenant.id
+    user_id = principal.user.id
+    set_tenant(session, tenant_id)
+
+    existing_product_count = session.execute(
+        select(func.count(Product.id)).where(Product.tenant_id == tenant_id)
+    ).scalar_one()
+
+    if existing_product_count > 0:
+        return {
+            "ok": True,
+            "already_populated": True,
+            "products_created": 0,
+            "customers_created": 0,
+            "message": "Shop catalog already contains products; starter pack skipped.",
+        }
+
+    wh = get_primary_warehouse(session, tenant_id)
+    if wh is None:
+        wh = create_warehouse(
+            session,
+            tenant_id=tenant_id,
+            code="WH-MAIN",
+            name="Main Shop",
+            is_primary=True,
+        )
+
+    created_products: list[dict[str, Any]] = []
+    for item in _STARTER_PRODUCTS:
+        prod = create_product(
+            session,
+            tenant_id=tenant_id,
+            sku=item["sku"],
+            name=item["name"],
+            selling_price_santim=item["selling_price_santim"],
+            cost_price_santim=item["cost_price_santim"],
+            base_uom=item["base_uom"],
+            barcode=item["barcode"],
+            min_stock_level=item["min_stock_level"],
+        )
+        receive_stock(
+            session,
+            tenant_id=tenant_id,
+            product_id=prod.id,
+            warehouse_id=wh.id,
+            quantity=item["initial_stock"],
+            unit_cost_santim=item["cost_price_santim"],
+            actor_id=user_id,
+            reason="Sample Shop Starter Pack initial stock",
+        )
+        created_products.append({
+            "id": str(prod.id),
+            "sku": prod.sku,
+            "barcode": prod.barcode,
+            "name": prod.name,
+            "selling_price_santim": prod.selling_price_santim,
+            "cost_price_santim": prod.cost_price_santim,
+            "total_on_hand": item["initial_stock"],
+        })
+
+    existing_names = {
+        str(n).strip().lower()
+        for n in session.execute(
+            select(Retailer.name).where(Retailer.tenant_id == tenant_id)
+        ).scalars().all()
+    }
+    now_utc = datetime.now(timezone.utc)
+    created_customers: list[dict[str, Any]] = []
+    for cust in _STARTER_CUSTOMERS:
+        if cust["name"].strip().lower() in existing_names:
+            continue
+        retailer = Retailer(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            name=cust["name"],
+            phone=cust["phone"],
+            credit_limit_santim=cust["credit_limit_santim"],
+            created_at=now_utc,
+        )
+        session.add(retailer)
+        session.flush()
+        append_event(
+            session,
+            tenant_id=tenant_id,
+            event_type="retailer.created",
+            aggregate_type="retailer",
+            aggregate_id=retailer.id,
+            actor_id=user_id,
+            payload={
+                "retailer_id": str(retailer.id),
+                "name": retailer.name,
+                "phone": retailer.phone,
+                "credit_limit_santim": retailer.credit_limit_santim,
+            },
+        )
+        created_customers.append({
+            "id": str(retailer.id),
+            "name": retailer.name,
+            "phone": retailer.phone,
+        })
+
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inventory.starter_pack_seeded",
+        aggregate_type="tenant",
+        aggregate_id=tenant_id,
+        actor_id=user_id,
+        payload={
+            "products_created": len(created_products),
+            "customers_created": len(created_customers),
+        },
+    )
+    session.commit()
+    return {
+        "ok": True,
+        "already_populated": False,
+        "products_created": len(created_products),
+        "customers_created": len(created_customers),
+        "products": created_products,
+        "customers": created_customers,
     }

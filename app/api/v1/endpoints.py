@@ -86,6 +86,7 @@ from app.api.v1.schemas import (
     RetailerCreateIn,
     RetailerCreateOut,
     RetailerCreditLimitIn,
+    RetailerShareLinkOut,
     ReviewItemOut,
     TeamMemberIn,
     TeamMemberOut,
@@ -112,7 +113,10 @@ from app.kernel.retailer_confirmation import (
     confirm_retailer_balance,
     create_retailer_confirmation_token,
     dispute_retailer_balance,
+    lookup_retailer_scope,
+    sign_retailer_balance_link,
     validate_confirmation_token,
+    verify_retailer_balance_signature,
 )
 from app.kernel.credits import (
     DuplicateRepaymentError,
@@ -182,6 +186,7 @@ from app.kernel.receipts import (
 from app.reports.digital_leakage_audit import compute_digital_leakage_audit
 from app.kernel.sales import DuplicateInvoiceError, InvalidSaleError, record_credit_sale
 from app.kernel.tenant import set_tenant
+from app.settings import settings
 
 router = APIRouter(prefix="/api/v1", tags=["api-v1"], dependencies=[Depends(no_store)])
 
@@ -337,6 +342,54 @@ def update_retailer_credit_limit(
         name=retailer.name,
         phone=retailer.phone,
         creditLimitEtb=santim_to_etb(limit_santim) if limit_santim is not None else 0.0,
+    )
+
+
+@router.get("/retailers/{retailer_id}/share-link", response_model=RetailerShareLinkOut)
+def get_retailer_share_link(
+    retailer_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: ApiPrincipal = Depends(api_auth),
+):
+    """Generate an HMAC-SHA256 signed public balance confirmation link (`/#/shop/{retailer_id}?sig=...`)."""
+    tenant = principal.tenant
+    set_tenant(session, tenant.id)
+
+    rid = _parse_uuid(retailer_id, "retailer_id")
+    retailer = session.execute(
+        select(Retailer).where(Retailer.id == rid, Retailer.tenant_id == tenant.id)
+    ).scalar_one_or_none()
+    if retailer is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    sig = sign_retailer_balance_link(
+        retailer_id=retailer.id,
+        tenant_id=tenant.id,
+        secret_key=settings.secret_key,
+    )
+    share_path = f"/#/shop/{retailer.id}?sig={sig}"
+
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    allowed_origins = {o.rstrip("/") for o in settings.cors_allowed_origins}
+    if origin and origin in allowed_origins:
+        app_base = f"{origin}/app"
+    else:
+        xf_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        xf_proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip()
+        forwarded_origin = f"{xf_proto}://{xf_host}".rstrip("/") if xf_host else ""
+        if forwarded_origin and forwarded_origin in allowed_origins:
+            app_base = f"{forwarded_origin}/app"
+        else:
+            app_base = f"{str(request.base_url).rstrip('/')}/app"
+
+    return RetailerShareLinkOut(
+        ok=True,
+        retailerId=str(retailer.id),
+        shopName=retailer.name,
+        sig=sig,
+        sharePath=share_path,
+        shareUrl=f"{app_base}{share_path}",
     )
 
 
@@ -627,20 +680,70 @@ def _token_http_error(exc: TokenError) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
 
 
-def _resolve_token_for_update(session: Session, raw_token: str, request: Request | None = None):
-    """Validate the token (establishes tenant context), then lock it against concurrent use."""
-    if _looks_like_uuid(raw_token):
-        principal = try_authenticate(request, session) if request else None
-        if principal is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
-        tenant_id = principal.tenant.id
+def _resolve_uuid_retailer(
+    session: Session,
+    raw_token: str,
+    *,
+    request: Request | None,
+    sig: str | None,
+) -> tuple[uuid.UUID, Retailer]:
+    """
+    Resolve a retailer UUID via either a valid HMAC-SHA256 `?sig=` query token
+    (public WhatsApp link) or an authenticated session (in-app preview).
+    Rejects missing/invalid signatures uniformly to prevent IDOR enumeration.
+    """
+    retailer_id = uuid.UUID(raw_token)
+    if sig is not None:
+        scoped = lookup_retailer_scope(session, retailer_id=retailer_id)
+        candidate_tenant = scoped[1] if scoped is not None else uuid.UUID(int=0)
+        sig_valid = verify_retailer_balance_signature(
+            retailer_id=retailer_id,
+            tenant_id=candidate_tenant,
+            signature=sig,
+            secret_key=settings.secret_key,
+        )
+        if scoped is None or not sig_valid:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid statement signature.",
+            )
+        tenant_id = scoped[1]
         set_tenant(session, tenant_id)
-        retailer_id = uuid.UUID(raw_token)
         retailer = session.execute(
             select(Retailer).where(Retailer.id == retailer_id, Retailer.tenant_id == tenant_id)
         ).scalar_one_or_none()
         if retailer is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Retailer not found.")
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid statement signature.",
+            )
+        return tenant_id, retailer
+
+    principal = try_authenticate(request, session) if request else None
+    if principal is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
+    tenant_id = principal.tenant.id
+    set_tenant(session, tenant_id)
+    retailer = session.execute(
+        select(Retailer).where(Retailer.id == retailer_id, Retailer.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if retailer is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
+    return tenant_id, retailer
+
+
+def _resolve_token_for_update(
+    session: Session,
+    raw_token: str,
+    request: Request | None = None,
+    sig: str | None = None,
+):
+    """Validate the token (establishes tenant context), then lock it against concurrent use."""
+    if _looks_like_uuid(raw_token):
+        tenant_id, retailer = _resolve_uuid_retailer(
+            session, raw_token, request=request, sig=sig
+        )
+        retailer_id = retailer.id
         now = datetime.now(timezone.utc)
         token_rec = session.execute(
             select(RetailerConfirmationToken).where(
@@ -680,25 +783,16 @@ def _looks_like_uuid(value: str) -> bool:
 def public_balance(
     raw_token: str,
     request: Request,
+    sig: str | None = Query(None),
     session: Session = Depends(get_session),
 ):
     _public_rate_limit(request, session)
     now = datetime.now(timezone.utc)
 
     if _looks_like_uuid(raw_token):
-        # In-app preview by retailer id.  Tenant context can only come from a logged-in user:
-        # an unauthenticated retailer-id lookup would expose balances across tenants (Rule 3),
-        # so anonymous callers get the same 404 as an unknown link.
-        principal = try_authenticate(request, session)
-        if principal is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
-        tenant_id = principal.tenant.id
-        set_tenant(session, tenant_id)
-        retailer = session.execute(
-            select(Retailer).where(Retailer.id == uuid.UUID(raw_token), Retailer.tenant_id == tenant_id)
-        ).scalar_one_or_none()
-        if retailer is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Balance link not found.")
+        tenant_id, retailer = _resolve_uuid_retailer(
+            session, raw_token, request=request, sig=sig
+        )
     else:
         try:
             token_rec, retailer, _ = validate_confirmation_token(session, raw_token=raw_token)
@@ -723,10 +817,11 @@ def public_balance(
 def public_confirm_balance(
     raw_token: str,
     request: Request,
+    sig: str | None = Query(None),
     session: Session = Depends(get_session),
 ):
     _public_rate_limit(request, session)
-    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request)
+    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request, sig=sig)
 
     # Rule 2: no explicit payment details are accepted here, so confirming a balance
     # can never create payment evidence — it only records the confirmation event.
@@ -739,6 +834,7 @@ def public_confirm_balance(
 def public_dispute_balance(
     raw_token: str,
     request: Request,
+    sig: str | None = Query(None),
     body: DisputeIn | None = None,
     session: Session = Depends(get_session),
 ):
@@ -760,7 +856,7 @@ def public_dispute_balance(
         reason = DisputeReasonCode.WRONG_AMOUNT
         explanation = "Customer reported balance discrepancy via portal"
 
-    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request)
+    token_rec, _retailer = _resolve_token_for_update(session, raw_token, request=request, sig=sig)
     try:
         dispute_retailer_balance(
             session,

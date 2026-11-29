@@ -611,9 +611,29 @@ export type ReceiptLogShareResponse = {
   loggedAt: string;
 };
 
+export type RetailerShareLinkResponse = {
+  ok: boolean;
+  retailerId: string;
+  shopName: string;
+  sig: string;
+  sharePath: string;
+  shareUrl: string;
+};
 
+export type StarterPackSeedResponse = {
+  ok: boolean;
+  already_populated: boolean;
+  products_created: number;
+  customers_created: number;
+  message?: string;
+};
 
-
+export type CsvProductImportResponse = {
+  status: string;
+  imported_count: number;
+  failed_count: number;
+  errors: Array<{ row: number; sku: string; error: string }>;
+};
 
 // Auth types
 export type AuthUser = { id: string; displayName: string; role: string; tenantId: string; tenantName: string };
@@ -642,6 +662,8 @@ const routes = {
   teamMembers: '/api/v1/team/members',
   inventoryDashboard: '/api/v1/inventory/dashboard',
   inventoryProducts: '/api/v1/inventory/products',
+  inventorySeedStarterPack: '/api/v1/inventory/seed-starter-pack',
+  inventoryImportProducts: '/api/v1/inventory/import/products',
   inventoryReplenishment: '/api/v1/inventory/replenishment',
   inventoryReceive: '/api/v1/inventory/movements/receive',
   inventoryReceiveBatch: '/api/v1/inventory/receive-batch',
@@ -1057,7 +1079,38 @@ async function mockResponse<T>(path: string, init?: RequestInit): Promise<T> {
     } as T;
   }
 
-  const balanceMatch = path.match(/^\/api\/v1\/public\/balances\/([^/]+)(?:\/(confirm|dispute))?$/);
+  const pathOnly = path.split('?')[0];
+  if (pathOnly.match(/^\/api\/v1\/retailers\/[^/]+\/share-link$/)) {
+    const rid = decodeURIComponent(pathOnly.split('/')[4] || 'shop-1');
+    const found = shops.find((s) => s.id === rid) || shops[0];
+    const sig = 'mock0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab';
+    return {
+      ok: true,
+      retailerId: found.id,
+      shopName: found.name,
+      sig,
+      sharePath: `/#/shop/${found.id}?sig=${sig}`,
+      shareUrl: `${window.location.origin}/app/#/shop/${found.id}?sig=${sig}`,
+    } as T;
+  }
+  if (pathOnly === routes.inventorySeedStarterPack && init?.method === 'POST') {
+    return {
+      ok: true,
+      already_populated: false,
+      products_created: 5,
+      customers_created: 2,
+    } as T;
+  }
+  if (pathOnly === routes.inventoryImportProducts && init?.method === 'POST') {
+    return {
+      status: 'completed',
+      imported_count: 1,
+      failed_count: 0,
+      errors: [],
+    } as T;
+  }
+
+  const balanceMatch = pathOnly.match(/^\/api\/v1\/public\/balances\/([^/]+)(?:\/(confirm|dispute))?$/);
   if (balanceMatch) {
     const token = decodeURIComponent(balanceMatch[1]);
     if (balanceMatch[2]) return { ok: true } as T;
@@ -1093,19 +1146,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const token = localStorage.getItem(TOKEN_KEY);
   const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  const baseHeaders: Record<string, string> = isFormData
+    ? { Accept: 'application/json', ...authHeader }
+    : { Accept: 'application/json', 'Content-Type': 'application/json', ...authHeader };
 
   let response: Response;
   try {
     response = await fetch(`${config.baseUrl}${path}`, {
       ...init,
       credentials: 'include',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...authHeader, ...init?.headers },
+      headers: { ...baseHeaders, ...init?.headers },
     });
   } catch {
     throw new ApiError(0, 'Could not reach the API. Check your connection and try again.');
   }
 
   if (response.status === 401) {
+    if (path.startsWith(routes.publicBalances)) {
+      let detail = 'Invalid or missing balance signature.';
+      try {
+        const err = await response.json() as { detail?: string };
+        if (typeof err.detail === 'string') detail = err.detail;
+      } catch { /* ignore */ }
+      throw new ApiError(401, detail);
+    }
     // Session expired or invalid – clear stored credentials and signal the app.
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
@@ -1247,6 +1312,8 @@ export const api = {
       `${routes.retailers}/${encodeURIComponent(retailerId)}/credit-limit`,
       { method: 'PATCH', body: JSON.stringify({ creditLimitEtb }) }
     ),
+  getRetailerShareLink: (retailerId: string) =>
+    request<RetailerShareLinkResponse>(`${routes.retailers}/${encodeURIComponent(retailerId)}/share-link`),
   getTeamMembers: () =>
     request<Array<{ id: string; displayName: string; email: string | null; phone: string | null; role: string; isActive: boolean }>>(routes.teamMembers),
   createTeamMember: (input: { displayName: string; identifier: string; password: string; role: string }) =>
@@ -1263,18 +1330,32 @@ export const api = {
   getReviewQueue: () => request<ReviewItem[]>(routes.reviewQueue),
   approveReview: (id: string, confirmDiffering = false) => request<{ ok: boolean }>(`${routes.reviewQueue}/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify({ confirm_differing: confirmDiffering }) }),
   rejectReview: (id: string) => request<{ ok: boolean }>(`${routes.reviewQueue}/${encodeURIComponent(id)}/reject`, { method: 'POST' }),
-  getShopBalance: (token: string) => request<Balance>(`${routes.publicBalances}/${encodeURIComponent(token)}`),
-  confirmShopBalance: (token: string) => request<{ ok: boolean }>(`${routes.publicBalances}/${encodeURIComponent(token)}/confirm`, { method: 'POST' }),
-  disputeShopBalance: (token: string, reasonCode = 'WRONG_AMOUNT', explanation = 'Buyer reported balance discrepancy') =>
-    request<{ ok: boolean }>(`${routes.publicBalances}/${encodeURIComponent(token)}/dispute`, {
+  getShopBalance: (token: string, sig?: string | null) => {
+    const qs = sig ? `?sig=${encodeURIComponent(sig)}` : '';
+    return request<Balance>(`${routes.publicBalances}/${encodeURIComponent(token)}${qs}`);
+  },
+  confirmShopBalance: (token: string, sig?: string | null) => {
+    const qs = sig ? `?sig=${encodeURIComponent(sig)}` : '';
+    return request<{ ok: boolean }>(`${routes.publicBalances}/${encodeURIComponent(token)}/confirm${qs}`, { method: 'POST' });
+  },
+  disputeShopBalance: (token: string, reasonCode = 'WRONG_AMOUNT', explanation = 'Buyer reported balance discrepancy', sig?: string | null) => {
+    const qs = sig ? `?sig=${encodeURIComponent(sig)}` : '';
+    return request<{ ok: boolean }>(`${routes.publicBalances}/${encodeURIComponent(token)}/dispute${qs}`, {
       method: 'POST',
       body: JSON.stringify({ reason_code: reasonCode, explanation }),
-    }),
+    });
+  },
   // ---------------------------------------------------------------------------
   // Inventory & Business Intelligence
   // ---------------------------------------------------------------------------
   getInventoryDashboard: () => request<{ kpis: InventoryKPIs }>(routes.inventoryDashboard),
   getInventoryProducts: (search?: string) => request<{ products: ProductItem[] }>(`${routes.inventoryProducts}${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+  seedStarterPack: () => request<StarterPackSeedResponse>(routes.inventorySeedStarterPack, { method: 'POST' }),
+  importProductsCsv: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return request<CsvProductImportResponse>(routes.inventoryImportProducts, { method: 'POST', body: formData });
+  },
   createProduct: (input: {
     sku: string;
     name: string;

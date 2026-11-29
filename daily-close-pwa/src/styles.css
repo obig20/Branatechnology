@@ -423,10 +423,16 @@ main { padding-top: 16px; }
 .scanner-torch-btn.active { background: #facc15; color: #142720; border-color: #eab308; }
 
 /* Stabilization Sprint 1: Storage Alert Banner & Emergency Backup Drawer */
-.storage-alert-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: #fffbeb; border-bottom: 1.5px solid #fde68a; color: #92400e; font-size: 11px; font-weight: 750; z-index: 100; }
+.storage-alert-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: #eff8f3; border-bottom: 1.5px solid #bfe3cd; color: #124b29; font-size: 11px; font-weight: 750; z-index: 100; }
 .storage-alert-banner.critical { background: #fef2f2; border-bottom-color: #fecaca; color: #991b1b; }
 .storage-alert-banner p { margin: 0; line-height: 1.35; }
 .storage-alert-btn { min-height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font-size: 10px; font-weight: 850; cursor: pointer; white-space: nowrap; }
+.starter-empty-card { padding: 18px 16px; border: 1.5px dashed #9ecbb0; border-radius: 16px; background: #f3faf5; text-align: center; }
+.starter-empty-card h3 { margin: 0 0 6px; font-size: 15px; color: #143d2d; }
+.starter-empty-card p { margin: 0 0 12px; font-size: 12px; color: #476356; }
+.sms-examples-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.sms-example-chip { padding: 5px 9px; border: 1px solid #b5dec4; border-radius: 999px; background: #f2faf5; color: #0f4c35; font-size: 11px; font-weight: 750; cursor: pointer; }
+.sms-example-chip:hover { background: #dff2e6; }
 
 .sync-menu-content { padding: 16px; }
 .sync-stat-box { padding: 12px; border-radius: 12px; background: #f8faf9; border: 1px solid #dbe7df; margin-bottom: 14px; }

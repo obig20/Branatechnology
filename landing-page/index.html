@@ -210,6 +210,57 @@
           </div>
         </div>
       </section>
+
+      <section class="section" id="pricing" aria-labelledby="pricing-title">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="pricingEyebrow">TRANSPARENT ETB PLANS</span>
+            <h2 id="pricing-title" data-i18n="pricingTitle">Pricing Built for Ethiopian Shops</h2>
+            <p class="section-sub" data-i18n="pricingSub">Start free in 5 minutes with zero upfront hardware fees. Upgrade only when your team grows.</p>
+          </div>
+
+          <div class="pricing-grid">
+            <article class="price-card">
+              <span class="price-tier" data-i18n="plan1Name">Starter / Pilot</span>
+              <strong class="price-amount" data-i18n="plan1Price">Free</strong>
+              <p class="price-desc" data-i18n="plan1Desc">For single-counter shops starting digital cash close &amp; credit control.</p>
+              <ul class="price-list">
+                <li data-i18n="plan1F1">Offline Android POS &amp; 127/CBE SMS sync</li>
+                <li data-i18n="plan1F2">Defter credit ledger &amp; 5-min starter pack</li>
+                <li data-i18n="plan1F3">End-of-day drawer reconciliation</li>
+              </ul>
+              <a class="btn btn-secondary" data-cta="create-account" href="/app/?mode=register" data-i18n="ctaCreateShop">Create Free Shop Account</a>
+            </article>
+
+            <article class="price-card is-featured">
+              <div class="price-head">
+                <span class="price-tier" data-i18n="plan2Name">Business</span>
+                <span class="price-badge" data-i18n="planPopular">Popular</span>
+              </div>
+              <strong class="price-amount" data-i18n="plan2Price">950 ETB/mo</strong>
+              <p class="price-desc" data-i18n="plan2Desc">Full control for busy retail stores, supermarkets &amp; staff teams.</p>
+              <ul class="price-list">
+                <li data-i18n="plan2F1">Multi-staff RBAC (Owner, Manager, Cashier)</li>
+                <li data-i18n="plan2F2">Signed WhatsApp customer balance links</li>
+                <li data-i18n="plan2F3">Inventory margin &amp; low-stock alerts</li>
+              </ul>
+              <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register" data-i18n="plan2Cta">Start Business Pilot</a>
+            </article>
+
+            <article class="price-card">
+              <span class="price-tier" data-i18n="plan3Name">Wholesale</span>
+              <strong class="price-amount" data-i18n="plan3Price">Custom</strong>
+              <p class="price-desc" data-i18n="plan3Desc">Tailored for wholesalers, distributors &amp; multi-warehouse groups.</p>
+              <ul class="price-list">
+                <li data-i18n="plan3F1">Multi-warehouse stock transfers &amp; batches</li>
+                <li data-i18n="plan3F2">CSV bulk migration &amp; WhatsApp onboarding</li>
+                <li data-i18n="plan3F3">Sovereign Ethiopian hosting &amp; SLA</li>
+              </ul>
+              <a class="btn btn-whatsapp" data-cta="whatsapp-demo" href="https://wa.me/251925400140" target="_blank" rel="noopener noreferrer" data-i18n="ctaWhatsapp">Book Free Shop Demo (WhatsApp)</a>
+            </article>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="footer">
@@ -222,6 +273,10 @@
           <p data-i18n="footerCopyright">
             © 2026 Brana Technology (ብራና ቴክኖሎጂ). All rights reserved.
           </p>
+          <div class="legal-links">
+            <button type="button" class="legal-link-btn" id="btn-open-terms" data-legal-open="terms" data-i18n="termsLink">Terms of Service</button>
+            <button type="button" class="legal-link-btn" id="btn-open-privacy" data-legal-open="privacy" data-i18n="privacyLink">Privacy Policy (Proclamation No. 1321/2024)</button>
+          </div>
         </div>
 
         <div class="footer-col">
@@ -254,6 +309,16 @@
         </div>
       </div>
     </footer>
+
+    <div class="legal-backdrop" id="legal-modal" role="dialog" aria-modal="true" aria-labelledby="legal-modal-title" hidden>
+      <div class="legal-dialog">
+        <div class="legal-head">
+          <h3 id="legal-modal-title">Terms of Service</h3>
+          <button type="button" class="legal-close" id="legal-modal-close" aria-label="Close">✕</button>
+        </div>
+        <div class="legal-body" id="legal-modal-body"></div>
+      </div>
+    </div>
 
     <script src="app.js"></script>
   </body>

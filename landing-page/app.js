@@ -73,6 +73,49 @@
       footerPhoneSecondaryLabel: 'Safaricom Ethiopia:',
       footerEmailLabel: 'Support Email:',
       footerAddress: 'Addis Ababa, Ethiopia · Mon–Sat 08:30–18:30 EAT',
+      pricingEyebrow: 'TRANSPARENT ETB PLANS',
+      pricingTitle: 'Pricing Built for Ethiopian Shops',
+      pricingSub: 'Start free in 5 minutes with zero upfront hardware fees. Upgrade only when your team grows.',
+      plan1Name: 'Starter / Pilot',
+      plan1Price: 'Free',
+      plan1Desc: 'For single-counter shops starting digital cash close & credit control.',
+      plan1F1: 'Offline Android POS & 127/CBE SMS sync',
+      plan1F2: 'Defter credit ledger & 5-min starter pack',
+      plan1F3: 'End-of-day drawer reconciliation',
+      plan2Name: 'Business',
+      planPopular: 'Popular',
+      plan2Price: '950 ETB/mo',
+      plan2Desc: 'Full control for busy retail stores, supermarkets & staff teams.',
+      plan2F1: 'Multi-staff RBAC (Owner, Manager, Cashier)',
+      plan2F2: 'Signed WhatsApp customer balance links',
+      plan2F3: 'Inventory margin & low-stock alerts',
+      plan2Cta: 'Start Business Pilot',
+      plan3Name: 'Wholesale',
+      plan3Price: 'Custom',
+      plan3Desc: 'Tailored for wholesalers, distributors & multi-warehouse groups.',
+      plan3F1: 'Multi-warehouse stock transfers & batches',
+      plan3F2: 'CSV bulk migration & WhatsApp onboarding',
+      plan3F3: 'Sovereign Ethiopian hosting & SLA',
+      termsLink: 'Terms of Service',
+      privacyLink: 'Privacy Policy (Proclamation No. 1321/2024)',
+      legal: {
+        terms: {
+          title: 'Terms of Service — Daily Close by Brana Technology',
+          sections: [
+            { h: '1. Commercial Record Scope (Non-Fiscal)', p: 'Daily Close provides internal POS, inventory, defter credit ledger, and cash reconciliation tools. Slips generated are internal commercial records and are not official Ministry of Revenues (MOR) fiscal tax receipts.' },
+            { h: '2. Merchant Accounts & RBAC Security', p: 'Shop owners control staff roles (Owner, Manager, Cashier, Storekeeper) and safeguard login passwords and shared customer links.' },
+            { h: '3. Offline Sync & Service Availability', p: 'Offline entries queue locally with idempotency keys and reconcile upon reconnect. Subscriptions apply per active store.' }
+          ]
+        },
+        privacy: {
+          title: 'Privacy Policy (Proclamation No. 1321/2024)',
+          sections: [
+            { h: '1. Legal Basis & Role', p: 'Under Ethiopian Personal Data Protection Proclamation No. 1321/2024, the merchant is Data Controller and Brana Technology processes shop records strictly under explicit consent to deliver POS and ledger services.' },
+            { h: '2. Strict Tenant Isolation & Security', p: 'Every tenant is isolated via PostgreSQL Row-Level Security (RLS), Argon2id password hashing, encrypted TLS transport, and HMAC-signed public customer statement links.' },
+            { h: '3. Your Rights', p: 'Brana Technology never sells merchant data. Merchants may request access, export, correction, or deletion of shop records via nohabig3@gmail.com.' }
+          ]
+        }
+      },
       pillars: {
         verify: {
           tag: 'PILLAR 01 · PAYMENT GUARD',
@@ -169,6 +212,49 @@
       footerPhoneSecondaryLabel: 'ሳፋሪኮም ኢትዮጵያ:',
       footerEmailLabel: 'የድጋፍ ኢሜይል:',
       footerAddress: 'አዲስ አበባ፣ ኢትዮጵያ · ሰኞ–ቅዳሜ 08:30–18:30 EAT',
+      pricingEyebrow: 'ግልጽ የብር እቅዶች',
+      pricingTitle: 'ለኢትዮጵያ ሱቆች የተዘጋጀ ዋጋ',
+      pricingSub: 'ያለ ምንም ቅድመ ክፍያ በ5 ደቂቃ ውስጥ በነፃ ይጀምሩ። ሱቅዎ ሲያድግ ብቻ ያሳድጉ።',
+      plan1Name: 'Starter / Pilot',
+      plan1Price: 'ነፃ (Free)',
+      plan1Desc: 'ዕለታዊ ጥሬ ገንዘብ እና የደፍተር ብድርን በዲጂታል ለሚጀምሩ ሱቆች።',
+      plan1F1: 'ያለ ኢንተርኔት POS እና የ127/CBE SMS ማመሳከሪያ',
+      plan1F2: 'የደፍተር ብድር መዝገብ እና የሙከራ ዕቃ ጥቅል',
+      plan1F3: 'የምሽት የሳጥን ገንዘብ ማመሳከሪያ',
+      plan2Name: 'Business',
+      planPopular: 'ተወዳጅ',
+      plan2Price: '950 ብር/ወር',
+      plan2Desc: 'ለተጨናነቁ የችርቻሮ ሱቆች፣ ሚኒማርኬቶች እና ቡድኖች ሙሉ ቁጥጥር።',
+      plan2F1: 'የብዙ ሰራተኞች RBAC ፈቃድ (ባለቤት/ማኔጀር/ካሸር)',
+      plan2F2: 'የተፈረመ የዋትስአፕ የደንበኛ ቀሪ ሂሳብ አገናኝ',
+      plan2F3: 'የትርፍ ህዳግ እና የእቃ ማለቂያ ማንቂያዎች',
+      plan2Cta: 'የBusiness ሙከራ ይጀምሩ',
+      plan3Name: 'Wholesale',
+      plan3Price: 'በስምምነት (Custom)',
+      plan3Desc: 'ለጅምላ ነጋዴዎች፣ አከፋፋዮች እና ባለብዙ መጋዘን ድርጅቶች።',
+      plan3F1: 'የብዙ መጋዘን ዝውውር እና የባች ክትትል',
+      plan3F2: 'የCSV ዕቃ ማስገቢያ እና በዋትስአፕ ስልጠና',
+      plan3F3: 'በኢትዮጵያ ሰርቨር ማስተናገድ እና SLA ድጋፍ',
+      termsLink: 'የአገልግሎት ውል (Terms)',
+      privacyLink: 'የግላዊነት ፖሊሲ (አዋጅ 1321/2024)',
+      legal: {
+        terms: {
+          title: 'የአገልግሎት ውል — Daily Close በብራና ቴክኖሎጂ',
+          sections: [
+            { h: '1. የውስጥ የሽያጭ መመዝገቢያ (Non-Fiscal)', p: 'Daily Close ለሱቅ ቁጥጥር የሚያገለግል POS፣ ክምችት፣ ደፍተር እና የሳጥን መዝጊያ ነው። የሚዘጋጁት ደረሰኞች የገቢዎች ሚኒስቴር (MOR) ፊስካል የግብር ደረሰኝ አይደሉም።' },
+            { h: '2. የባለቤት ቁጥጥር እና የRBAC ደህንነት', p: 'የሱቅ ባለቤቶች የሰራተኞችን ሚና (Owner, Manager, Cashier, Storekeeper) ይመድባሉ እንዲሁም የመግቢያ ሚስጥር ቃላቸውን ይጠብቃሉ።' },
+            { h: '3. ከመስመር ውጭ መመሳሰል', p: 'ያለ ኢንተርኔት የተመዘገቡ ሽያጮች በidempotency ቁልፍ ተቀምጠው ኔትወርክ ሲመለስ ሳይደጋገሙ ይላካሉ።' }
+          ]
+        },
+        privacy: {
+          title: 'የግላዊነት ፖሊሲ (አዋጅ ቁጥር 1321/2024)',
+          sections: [
+            { h: '1. ህጋዊ መሠረት እና ሚና', p: 'በኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 መሠረት ነጋዴው የመረጃ ተቆጣጣሪ ሲሆን ብራና ቴክኖሎጂ በግልጽ ፍቃድ የሱቅ መረጃን ያቀናብራል።' },
+            { h: '2. የተለየ የሱቅ መረጃ ጥበቃ', p: 'እያንዳንዱ ሱቅ በPostgreSQL Row-Level Security (RLS)፣ Argon2id ምስጠራ፣ TLS እና በHMAC የተፈረመ የደንበኛ አገናኝ ይጠበቃል።' },
+            { h: '3. የነጋዴዎች መብት', p: 'ብራና ቴክኖሎጂ የሱቅ መረጃን አይሸጥም። መረጃ ለማየት፣ ለማስተካከል ወይም ለመሰረዝ በnohabig3@gmail.com ይጠይቁ።' }
+          ]
+        }
+      },
       pillars: {
         verify: {
           tag: 'ምሰሶ 01 · የክፍያ መከላከያ',
@@ -216,6 +302,49 @@
 
   var activeLang = 'en';
   var activePillar = 'verify';
+  var activeLegalDoc = null;
+  var lastLegalTrigger = null;
+
+  function renderLegalModal() {
+    if (!activeLegalDoc) return;
+    var doc = COPY[activeLang].legal[activeLegalDoc] || COPY[activeLang].legal.terms;
+    var titleEl = document.getElementById('legal-modal-title');
+    var bodyEl = document.getElementById('legal-modal-body');
+    if (titleEl) titleEl.textContent = doc.title;
+    if (bodyEl) {
+      bodyEl.textContent = '';
+      for (var i = 0; i < doc.sections.length; i += 1) {
+        var h4 = document.createElement('h4');
+        h4.textContent = doc.sections[i].h;
+        var p = document.createElement('p');
+        p.textContent = doc.sections[i].p;
+        bodyEl.appendChild(h4);
+        bodyEl.appendChild(p);
+      }
+    }
+  }
+
+  function openLegalModal(kind, triggerEl) {
+    if (kind !== 'terms' && kind !== 'privacy') return;
+    activeLegalDoc = kind;
+    lastLegalTrigger = triggerEl || document.activeElement;
+    renderLegalModal();
+    var modal = document.getElementById('legal-modal');
+    if (modal) {
+      modal.hidden = false;
+      var closeBtn = document.getElementById('legal-modal-close');
+      if (closeBtn) closeBtn.focus();
+    }
+  }
+
+  function closeLegalModal() {
+    activeLegalDoc = null;
+    var modal = document.getElementById('legal-modal');
+    if (modal) modal.hidden = true;
+    if (lastLegalTrigger && typeof lastLegalTrigger.focus === 'function') {
+      lastLegalTrigger.focus();
+    }
+  }
 
   function buildAppLink(mode) {
     var base = CONFIG.appUrl;
@@ -316,6 +445,7 @@
 
     syncLinks(dict);
     renderInspector();
+    renderLegalModal();
 
     if (persist) {
       try {
@@ -371,5 +501,26 @@
     });
   }
 
+  var legalBtns = document.querySelectorAll('[data-legal-open]');
+  for (var l = 0; l < legalBtns.length; l += 1) {
+    legalBtns[l].addEventListener('click', function (ev) {
+      openLegalModal(ev.currentTarget.getAttribute('data-legal-open'), ev.currentTarget);
+    });
+  }
+
+  var legalCloseBtn = document.getElementById('legal-modal-close');
+  var legalBackdrop = document.getElementById('legal-modal');
+  if (legalCloseBtn) legalCloseBtn.addEventListener('click', closeLegalModal);
+  if (legalBackdrop) {
+    legalBackdrop.addEventListener('click', function (ev) {
+      if (ev.target === legalBackdrop) closeLegalModal();
+    });
+  }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && activeLegalDoc) closeLegalModal();
+  });
+
   applyLanguage(detectInitialLang(), false);
+  if (window.location.hash === '#terms') openLegalModal('terms');
+  else if (window.location.hash === '#privacy') openLegalModal('privacy');
 })();

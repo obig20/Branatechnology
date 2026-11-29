@@ -533,6 +533,15 @@ class RetailerCreateOut(BaseModel):
     creditLimitEtb: float = 0.0
 
 
+class RetailerShareLinkOut(BaseModel):
+    ok: bool = True
+    retailerId: str
+    shopName: str
+    sig: str
+    sharePath: str
+    shareUrl: str
+
+
 class UnverifiedPaymentQueueItemOut(BaseModel):
     paymentLineId: str
     amountEtb: float

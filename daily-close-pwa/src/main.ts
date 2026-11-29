@@ -49,6 +49,7 @@ import {
 } from './receipts';
 import {
   shareReceiptWhatsApp,
+  buildWhatsAppShareUrl,
   printReceiptThermal58mm,
   copyReceiptText,
 } from './printer';
@@ -205,6 +206,20 @@ const t = () => copy[state.lang];
 
 let storageHealthState: StorageHealth | null = null;
 let storageBannerDismissed = false;
+let deferredInstallPrompt: { prompt: () => Promise<void>; userChoice?: Promise<{ outcome: string }> } | null = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e as unknown as { prompt: () => Promise<void>; userChoice?: Promise<{ outcome: string }> };
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  void runStoragePersistenceCheck().then(() => {
+    const banner = document.querySelector('#storage-alert-banner');
+    if (storageHealthState?.isPersisted && !storageHealthState.isCriticallyLow) banner?.remove();
+  });
+});
 
 async function runStoragePersistenceCheck(): Promise<void> {
   try {
@@ -215,7 +230,7 @@ async function runStoragePersistenceCheck(): Promise<void> {
 }
 
 function navItem(route: string, iconName: 'home' | 'plus' | 'clock' | 'check' | 'box' | 'cart' | 'lock', label: string) {
-  const active = state.route === route;
+  const active = state.route.split('?')[0] === route;
   return `<button class="nav-item${active ? ' active' : ''}" type="button" data-route="${route}" aria-current="${active ? 'page' : 'false'}">${icon(iconName)}<span>${esc(label)}</span></button>`;
 }
 function shell(content: string, title: string, subtitle = '') {
@@ -236,15 +251,15 @@ function shell(content: string, title: string, subtitle = '') {
   const posNavItem = navItem('/pos', 'cart', t().pos);
   const closeNavItem = navItem('/daily-close', 'lock', t().dailyClose);
 
-  const storageBannerHtml = (storageHealthState && !storageBannerDismissed && (!storageHealthState.isPersisted || storageHealthState.isCriticallyLow))
+  const storageBannerHtml = (api.isAuthenticated() && storageHealthState && !storageBannerDismissed && (!storageHealthState.isPersisted || storageHealthState.isCriticallyLow))
     ? `
       <div class="storage-alert-banner ${storageHealthState.isCriticallyLow ? 'critical' : ''}" id="storage-alert-banner">
         <div>
-          <strong>${storageHealthState.isCriticallyLow ? (state.lang === 'am' ? '⚠️ ዝቅተኛ ማከማቻ (ከ100MB በታች)' : '⚠️ Low Device Storage (<100MB Free)') : (state.lang === 'am' ? '⚠️ ያልተረጋገጠ ማከማቻ' : '⚠️ Storage Non-Persistent')}</strong>
-          <p>${storageHealthState.isCriticallyLow ? (state.lang === 'am' ? 'ስልኩ ቦታ ሲያጥር የቆዩ መረጃዎችን ሊያጠፋ ይችላል። አሁኑኑ ዳታዎን ያውርዱ።' : 'Android may clear offline records when disk space is low. Sync or backup your queue.') : (state.lang === 'am' ? 'ስልኩ መረጃዎችን እንዳያጠፋ ማከማቻውን ቆልፍ ወይም ባክአፕ ያድርጉ።' : 'Browser storage may be evicted by Android Go. Lock storage or export backup.')}</p>
+          <strong>${storageHealthState.isCriticallyLow ? (state.lang === 'am' ? '⚠️ ዝቅተኛ ማከማቻ (ከ50MB በታች)' : '⚠️ Low Device Storage (<50MB Free)') : (state.lang === 'am' ? '📲 ዳታዎ በቋሚነት እንዲቀመጥ መተግበሪያውን ወደ ስልክዎ ገጽ ይጫኑ' : '📲 Install App to Home Screen to lock permanent offline storage')}</strong>
+          <p>${storageHealthState.isCriticallyLow ? (state.lang === 'am' ? 'ስልኩ ቦታ ሲያጥር የቆዩ መረጃዎችን ሊያጠፋ ይችላል። አሁኑኑ ዳታዎን ያውርዱ።' : 'Device disk space is below 50 MB. Sync or export a backup of your offline queue now.') : (state.lang === 'am' ? 'የChrome ምናሌ (⋮) → Install App በመንካት ከመስመር ውጭ ሽያጭዎን በቋሚነት ይቆልፉ።' : 'Tap Chrome menu (⋮) → Install App so Android keeps offline sales stored permanently.')}</p>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
-          <button type="button" class="storage-alert-btn" id="storage-backup-btn">${state.lang === 'am' ? 'ባክአፕ' : 'Backup'}</button>
+          <button type="button" class="storage-alert-btn" id="storage-backup-btn">${storageHealthState.isCriticallyLow ? (state.lang === 'am' ? 'ባክአፕ' : 'Backup') : (state.lang === 'am' ? 'ጫን / መመሪያ' : 'Install Tip')}</button>
           <button type="button" class="storage-alert-btn" id="storage-dismiss-btn">✕</button>
         </div>
       </div>
@@ -271,7 +286,17 @@ function shell(content: string, title: string, subtitle = '') {
     e.stopPropagation();
     void openSyncAndBackupDrawer();
   });
-  document.querySelector<HTMLButtonElement>('#storage-backup-btn')?.addEventListener('click', () => {
+  document.querySelector<HTMLButtonElement>('#storage-backup-btn')?.addEventListener('click', async () => {
+    if (!storageHealthState?.isCriticallyLow && deferredInstallPrompt) {
+      try {
+        await deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice?.catch(() => null);
+        deferredInstallPrompt = null;
+        return;
+      } catch {
+        // Fall through to drawer tip
+      }
+    }
     void openSyncAndBackupDrawer();
   });
   document.querySelector<HTMLButtonElement>('#storage-dismiss-btn')?.addEventListener('click', () => {
@@ -651,7 +676,7 @@ async function openSyncAndBackupDrawer() {
     ? `
       <div class="sync-stat-box" style="margin-bottom:12px;">
         <h4>${state.lang === 'am' ? 'የስልክ ማከማቻ ደህንነት' : 'Device Storage Health'}</h4>
-        <p>${health.isPersisted ? '✅ Storage Persistent: Protected against OS cache eviction.' : '⚠️ Storage Non-Persistent: Android Go may clear cache under memory pressure.'}</p>
+        <p>${health.isPersisted ? '✅ Storage Persistent: Protected against OS cache eviction.' : (state.lang === 'am' ? '📲 ዳታዎ በቋሚነት እንዲቀመጥ መተግበሪያውን ወደ ስልክዎ ገጽ ይጫኑ (Install App to Home Screen)።' : '📲 Install App to Home Screen to lock permanent offline storage.')}</p>
         ${health.availableBytes !== undefined ? `<p style="margin-top:4px;">${state.lang === 'am' ? 'ክፍት ቦታ' : 'Free Quota'}: ~${Math.round(health.availableBytes / (1024 * 1024))} MB</p>` : ''}
       </div>
     `
@@ -1498,9 +1523,14 @@ function openDualPaymentSyncDrawer(
 
         <!-- TAB 1: Sync Bank SMS -> Select Sold Products -->
         <div id="panel-sms-sync" style="display:${activeTab === 'sms' ? 'block' : 'none'};">
-          <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
             <button class="button primary" id="btn-sms-paste-clip" type="button" style="flex:1;min-height:42px;font-size:12px;">${pasteSmsLabel}</button>
             <button class="button outline" id="btn-sms-parse-now" type="button" style="min-height:42px;font-size:12px;">${state.lang === 'am' ? 'ተንትን' : 'Parse SMS'}</button>
+          </div>
+          <div class="sms-examples-bar" aria-label="Sample SMS templates">
+            <span style="font-size:11px;font-weight:700;color:#476356;">${state.lang === 'am' ? 'ምሳሌ ሞክር:' : 'Try sample:'}</span>
+            <button type="button" class="sms-example-chip" id="btn-sample-telebirr-sms">📲 127 Telebirr SMS</button>
+            <button type="button" class="sms-example-chip" id="btn-sample-cbe-sms">🏦 CBE Credit SMS</button>
           </div>
           <textarea id="sms-sale-input" rows="3" placeholder="${esc(t().receiptTextPlaceholder)}" style="width:100%;border:1px solid #cce0d2;border-radius:12px;padding:10px 12px;font-size:12px;font-family:inherit;resize:vertical;">${esc(activeTab === 'sms' ? initialText : '')}</textarea>
 
@@ -1755,6 +1785,20 @@ function openDualPaymentSyncDrawer(
     }
   });
   document.querySelector('#btn-sms-parse-now')?.addEventListener('click', () => { void runSmsPreview(); });
+  const sampleTelebirrSms =
+    'Dear Merchant, You have received ETB 450.00 from Abebe Bikila (251911000123) on 29/11/2026. '
+    + 'Your Telebirr account balance is ETB 12,450.00. Transaction number TB94X81K2M.';
+  const sampleCbeSms =
+    'Dear Customer, your Account 1000***45 has been credited with ETB 1,200.00 '
+    + 'from Selamawit Tadesse on 29-11-2026. Ref No FT26333K9L1P.';
+  document.querySelector('#btn-sample-telebirr-sms')?.addEventListener('click', () => {
+    if (smsInput) smsInput.value = sampleTelebirrSms;
+    void runSmsPreview();
+  });
+  document.querySelector('#btn-sample-cbe-sms')?.addEventListener('click', () => {
+    if (smsInput) smsInput.value = sampleCbeSms;
+    void runSmsPreview();
+  });
   if (activeTab === 'sms' && initialText) { void runSmsPreview(); }
 
   smsProdSelect?.addEventListener('change', () => {
@@ -2240,26 +2284,159 @@ function openCreateProductDrawer() {
   });
 }
 
+async function seedStarterPackAndRefresh(
+  btn: HTMLButtonElement | null,
+  feedbackEl: HTMLElement | null,
+  onSuccess: () => Promise<void> | void,
+) {
+  if (!btn) return;
+  btn.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.style.color = '#166534';
+    feedbackEl.textContent = state.lang === 'am' ? 'የሙከራ ዕቃዎች በመጫን ላይ...' : 'Loading Sample Shop Pack...';
+  }
+  try {
+    const res = await api.seedStarterPack();
+    await syncCatalog();
+    if (feedbackEl) {
+      feedbackEl.textContent = res.already_populated
+        ? (state.lang === 'am' ? 'ሱቅዎ ቀድሞውኑ ዕቃዎች አሉት።' : 'Your catalog already has products.')
+        : (state.lang === 'am' ? `✅ ${res.products_created} ዕቃዎች እና ${res.customers_created} ደንበኞች ተጭነዋል።` : `✅ Loaded ${res.products_created} SKUs and ${res.customers_created} sample credit customers.`);
+    }
+    await onSuccess();
+  } catch (err) {
+    if (feedbackEl) {
+      feedbackEl.style.color = '#9b3d32';
+      feedbackEl.textContent = message(err);
+    }
+    btn.disabled = false;
+  }
+}
+
+function openCsvImportDrawer(onSuccess: () => Promise<void> | void) {
+  document.querySelector('#csv-import-backdrop')?.remove();
+  const title = state.lang === 'am' ? 'ዕቃዎችን በCSV ጫን' : 'Import Products CSV / በCSV ጫን';
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `
+    <div class="drawer-backdrop" id="csv-import-backdrop">
+      <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="csv-import-title">
+        <div class="drawer-header">
+          <div>
+            <span class="eyebrow">${esc(t().inventoryKicker)}</span>
+            <h3 id="csv-import-title">${title}</h3>
+          </div>
+          <button class="drawer-close" id="csv-import-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <form id="csv-import-form" novalidate>
+          <p style="margin:0 0 10px;font-size:12px;color:#476356;">
+            ${state.lang === 'am' ? 'አስፈላጊ አምዶች: sku, name, selling_price_etb (አማራጭ: cost_price_etb, base_uom, barcode)' : 'Required CSV columns: sku, name, selling_price_etb (optional: cost_price_etb, base_uom, barcode, min_stock)'}
+          </p>
+          <input id="csv-import-file" type="file" accept=".csv,text/csv" required style="width:100%;margin-bottom:12px;">
+          <p class="form-feedback" id="csv-import-feedback" role="status" aria-live="polite"></p>
+          <button class="button primary full" id="csv-import-submit" type="submit">
+            📥 ${state.lang === 'am' ? 'CSV ፋይል ጫን' : 'Upload & Import CSV'}
+          </button>
+        </form>
+      </div>
+    </div>
+    `
+  );
+  const backdrop = document.querySelector<HTMLElement>('#csv-import-backdrop');
+  const close = () => backdrop?.remove();
+  document.querySelector('#csv-import-close')?.addEventListener('click', close);
+  backdrop?.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+
+  document.querySelector<HTMLFormElement>('#csv-import-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fileInput = document.querySelector<HTMLInputElement>('#csv-import-file');
+    const fb = document.querySelector<HTMLElement>('#csv-import-feedback');
+    const btn = document.querySelector<HTMLButtonElement>('#csv-import-submit');
+    const file = fileInput?.files?.[0];
+    if (!file) {
+      if (fb) fb.textContent = state.lang === 'am' ? 'እባክዎ CSV ፋይል ይምረጡ።' : 'Please select a CSV file.';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (fb) {
+      fb.style.color = '#166534';
+      fb.textContent = state.lang === 'am' ? 'በመጫን ላይ...' : 'Importing CSV...';
+    }
+    try {
+      const res = await api.importProductsCsv(file);
+      await syncCatalog();
+      if (fb) {
+        fb.textContent = `Imported ${res.imported_count} product(s)${res.failed_count ? ` (${res.failed_count} skipped)` : ''}.`;
+      }
+      window.setTimeout(async () => {
+        close();
+        await onSuccess();
+      }, 650);
+    } catch (err) {
+      if (fb) {
+        fb.style.color = '#9b3d32';
+        fb.textContent = message(err);
+      }
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 async function renderToday() {
   loading(t().today, t().todaySub);
   try {
-    state.dashboard = await api.getDashboard();
-    const recentReceipts = await getRecentReceipts(5).catch(() => []);
+    const isOwner = ['owner', 'admin'].includes((state.user?.role || '').toLowerCase());
+    const hasProductsPromise = isOwner
+      ? searchProducts('', 1).then((local) => {
+          if (local.length > 0) return true;
+          if (navigator.onLine && api.isInventoryEnabled()) {
+            return api.getInventoryProducts().then((r) => r.products.length > 0).catch(() => false);
+          }
+          return false;
+        }).catch(() => false)
+      : Promise.resolve(true);
+
+    const [dashboardRes, recentReceipts, hasProducts] = await Promise.all([
+      api.getDashboard(),
+      getRecentReceipts(5).catch(() => []),
+      hasProductsPromise,
+    ]);
+    state.dashboard = dashboardRes;
     const dashboard = state.dashboard;
     const topShops = dashboard.topOverdue.slice(0, 5);
     const verifyLabel = state.lang === 'am' ? '📲 SMS ሽያጭ / 💳 QR' : '📲 SMS Sale / 💳 Verify QR';
     const creditSaleLabel = state.lang === 'am' ? '➕ የብድር ሽያጭ' : '➕ Credit Sale';
     const expenseLabel = state.lang === 'am' ? '💸 ወጪ መዝግብ' : '💸 - Expense / ወጪ';
+    const starterPackBanner = (isOwner && !hasProducts && api.isInventoryEnabled())
+      ? `
+        <section class="section-block" style="padding-bottom:0;">
+          <div class="starter-empty-card" id="today-starter-pack-card">
+            <h3>🛍️ ${state.lang === 'am' ? 'አዲስ ሱቅ ጀምረዋል? በ1 ንካ ይሙሉ' : 'New Shop Setup — Try With Real Sample Data'}</h3>
+            <p>${state.lang === 'am' ? '5 የተለመዱ የኢትዮጵያ ሱቅ ዕቃዎችን (ከባርኮድ እና የመጀመሪያ ክምችት ጋር) እና 2 የብድር ደንበኞችን በአንድ ንካ ይጫኑ።' : 'Populate 5 realistic Ethiopian retail SKUs (barcodes, ETB prices & initial stock) and 2 sample credit customers in 1 tap.'}</p>
+            <button type="button" class="button primary" id="today-seed-starter-btn">✨ Load Sample Shop Pack / የሙከራ ዕቃዎችን ጫን</button>
+            <p class="form-feedback" id="today-starter-feedback" role="status" aria-live="polite" style="margin-top:8px;"></p>
+          </div>
+        </section>
+      `
+      : '';
     shell(`<section class="quick-actions-bar three-col">
         <button class="quick-action-btn primary" id="today-dual-sync-btn" type="button">${verifyLabel}</button>
         <button class="quick-action-btn" id="today-credit-sale-btn" type="button">${creditSaleLabel}</button>
         <button class="quick-action-btn warn" id="today-record-expense-btn" type="button">${expenseLabel}</button>
       </section>
+      ${starterPackBanner}
       <section class="metrics" aria-label="${esc(t().today)}">${metric(t().totalOwed, dashboard.totalOwed, 'feature')}${metric(t().overdueTotal, dashboard.overdueTotal, 'amber')}${metric(t().paidToday, dashboard.paidToday, 'blue')}</section>
       <section class="section-block"><div class="section-heading"><div><p class="eyebrow">${state.lang === 'en' ? 'NEEDS A FOLLOW-UP' : 'ክትትል የሚስፈልጉ'}</p><h2>${esc(t().topOverdue)}</h2></div><button class="inline-link" type="button" data-route="/overdue">${esc(t().overdue)} ${icon('arrow')}</button></div>
       <div class="shop-list">${topShops.length ? topShops.map((s, i) => shopRow(s, i)).join('') : `<div class="empty-inline">${esc(t().noShops)}</div>`}</div></section>
       ${renderRecentReceiptsSection(recentReceipts)}
       <aside class="trust-note"><span class="trust-symbol">${icon('shield')}</span><p>${esc(t().overviewTip)}</p></aside>`, t().today, t().todaySub);
+    document.querySelector<HTMLButtonElement>('#today-seed-starter-btn')?.addEventListener('click', (ev) => {
+      void seedStarterPackAndRefresh(
+        ev.currentTarget as HTMLButtonElement,
+        document.querySelector<HTMLElement>('#today-starter-feedback'),
+        () => renderToday(),
+      );
+    });
     document.querySelector('#today-dual-sync-btn')?.addEventListener('click', () => {
       openDualPaymentSyncDrawer('sms');
     });
@@ -2404,7 +2581,8 @@ async function renderOverdue() {
       const limitBtn = isManager
         ? `<button class="small-action" type="button" data-limit-shop="${esc(shop.id)}" data-shop-name="${esc(shop.name)}" data-current-limit="${shop.creditLimitEtb ?? ''}">⚙️ ${esc(limitText)}</button>`
         : `<span class="insights-badge">${esc(limitText)}</span>`;
-      return `<div class="follow-up-card">${shopRow(shop, index, true)}<div class="contact-actions">${collectBtn}${limitBtn}<a class="small-action" href="tel:${esc(phone)}">${icon('phone')}<span>${esc(t().call)}</span></a><a class="small-action" href="https://t.me/${encodeURIComponent(telegram)}" target="_blank" rel="noopener noreferrer">${icon('send')}<span>${esc(t().telegram)}</span></a></div></div>`;
+      const shareBtn = `<button class="small-action" type="button" data-share-shop="${esc(shop.id)}" data-shop-name="${esc(shop.name)}" data-shop-phone="${esc(shop.phone)}" data-shop-owed="${shop.owed}">📲 ${state.lang === 'am' ? 'መግለጫ ላክ' : 'Share Link'}</button>`;
+      return `<div class="follow-up-card">${shopRow(shop, index, true)}<div class="contact-actions">${collectBtn}${shareBtn}${limitBtn}<a class="small-action" href="tel:${esc(phone)}">${icon('phone')}<span>${esc(t().call)}</span></a><a class="small-action" href="https://t.me/${encodeURIComponent(telegram)}" target="_blank" rel="noopener noreferrer">${icon('send')}<span>${esc(t().telegram)}</span></a></div></div>`;
     }).join('');
     const newCustLbl = state.lang === 'am' ? '+ አዲስ ደንበኛ' : '+ New Customer / አዲስ ደንበኛ';
     shell(`<section class="section-block">
@@ -2416,6 +2594,31 @@ async function renderOverdue() {
     </section>`, t().overdue, t().overdueIntro);
     document.querySelector('#btn-new-customer-overdue')?.addEventListener('click', () => {
       openCreateCustomerDrawer(() => renderOverdue());
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-share-shop]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sid = btn.dataset.shareShop || '';
+        const sname = btn.dataset.shopName || 'Customer';
+        const sphone = btn.dataset.shopPhone || '';
+        const owed = Number(btn.dataset.shopOwed || 0);
+        if (!sid) return;
+        btn.disabled = true;
+        try {
+          const res = await api.getRetailerShareLink(sid);
+          const pathPrefix = window.location.pathname.startsWith('/app') ? '/app/' : '/';
+          const statementUrl = `${window.location.origin}${pathPrefix}#/shop/${encodeURIComponent(res.retailerId)}?sig=${encodeURIComponent(res.sig)}`;
+          const msgText = state.lang === 'am'
+            ? `${sname} — የብድር ቀሪ ሂሳብ: ${money(owed)}\nለማየት እና ለማረጋገጥ ይህን አገናኝ ይንኩ:\n${statementUrl}`
+            : `${sname} — Current balance: ${money(owed)}\nView & confirm your statement (no login needed):\n${statementUrl}`;
+          const waUrl = buildWhatsAppShareUrl(msgText, sphone);
+          const win = window.open(waUrl, '_blank', 'noopener,noreferrer');
+          if (!win) window.location.href = waUrl;
+        } catch (err) {
+          window.alert(message(err));
+        } finally {
+          btn.disabled = false;
+        }
+      });
     });
     document.querySelectorAll<HTMLButtonElement>('[data-limit-shop]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -2576,24 +2779,37 @@ function reviewCard(item: ReviewItem) {
     <div class="review-statuses"><span class="status-chip ${isVerified ? 'verified' : 'unverified'}"><i></i>${isVerified ? esc(t().verified) : esc(t().unverified)}</span>${item.receiptPhotoOnFile ? `<span class="receipt-note">${icon('shield')}<span>${esc(t().receipt)}</span></span>` : ''}</div>
     <p class="form-feedback" id="review-feedback-${id}" role="status" aria-live="polite"></p><div class="review-actions"><button class="button quiet" type="button" data-review-action="reject" data-id="${id}">${esc(t().reject)}</button>${approveBtn}</div></article>`;
 }
-function shopToken() { const segments = state.route.split('/'); try { return decodeURIComponent(segments[2] || ''); } catch { return segments[2] || ''; } }
-async function renderShopBalance() {
-  const token = shopToken(); loading(t().balance);
+function shopRouteContext(): { token: string; sig: string | null } {
+  const [pathPart, queryPart = ''] = state.route.split('?');
+  const segments = pathPart.split('/');
+  let token = segments[2] || '';
   try {
-    state.balance = await api.getShopBalance(token); const balance = state.balance;
+    token = decodeURIComponent(token);
+  } catch {
+    token = segments[2] || '';
+  }
+  const hashParams = new URLSearchParams(queryPart);
+  const searchParams = new URLSearchParams(window.location.search);
+  const sig = hashParams.get('sig') ?? searchParams.get('sig');
+  return { token, sig };
+}
+async function renderShopBalance() {
+  const { token, sig } = shopRouteContext(); loading(t().balance);
+  try {
+    state.balance = await api.getShopBalance(token, sig); const balance = state.balance;
     shell(`<section class="public-banner">${icon('shield')}<span>${esc(t().public)}</span></section>
       <section class="balance-hero"><span class="eyebrow">${esc(t().balanceKicker)}</span><h2>${esc(balance.shopName)}</h2><strong>${esc(money(balance.owed))}</strong><p>${esc(t().updated)} ${esc(balance.updatedAt)}</p></section>
       <section class="balance-breakdown"><article><span>${esc(t().overdueTotal)}</span><strong>${esc(money(balance.overdue))}</strong></article><article><span>${esc(t().totalOwed)}</span><strong>${esc(money(balance.owed))}</strong></article></section>
       <section class="balance-actions"><button class="button primary full" id="confirm-balance" type="button">${icon('check')} ${esc(t().confirm)}</button><button class="button outline full" id="dispute-balance" type="button">! ${esc(t().dispute)}</button><p class="form-feedback" id="balance-feedback" role="status" aria-live="polite"></p></section><p class="balance-note">${esc(t().confirmNote)}</p>`, t().balance, t().public);
-    document.querySelector<HTMLButtonElement>('#confirm-balance')?.addEventListener('click', () => balanceAction(token, 'confirm'));
-    document.querySelector<HTMLButtonElement>('#dispute-balance')?.addEventListener('click', () => balanceAction(token, 'dispute'));
+    document.querySelector<HTMLButtonElement>('#confirm-balance')?.addEventListener('click', () => balanceAction(token, sig, 'confirm'));
+    document.querySelector<HTMLButtonElement>('#dispute-balance')?.addEventListener('click', () => balanceAction(token, sig, 'dispute'));
   } catch (error) { showError(message(error), renderShopBalance, t().balance); }
 }
-async function balanceAction(token: string, action: 'confirm' | 'dispute') {
+async function balanceAction(token: string, sig: string | null, action: 'confirm' | 'dispute') {
   const button = document.querySelector<HTMLButtonElement>(action === 'confirm' ? '#confirm-balance' : '#dispute-balance');
   const feedback = document.querySelector<HTMLElement>('#balance-feedback'); if (!button) return; button.disabled = true;
   try {
-    if (action === 'confirm') await api.confirmShopBalance(token); else await api.disputeShopBalance(token);
+    if (action === 'confirm') await api.confirmShopBalance(token, sig); else await api.disputeShopBalance(token, 'WRONG_AMOUNT', 'Buyer reported balance discrepancy', sig);
     if (feedback) feedback.textContent = action === 'confirm' ? t().actionSent : t().disputeSent;
   } catch (error) { if (feedback) feedback.textContent = message(error); button.disabled = false; }
 }
@@ -2602,12 +2818,13 @@ async function balanceAction(token: string, action: 'confirm' | 'dispute') {
 // Router – public balance routes bypass auth entirely
 // ---------------------------------------------------------------------------
 let initialAuthMode: 'signin' | 'register' =
-  new URLSearchParams(window.location.search).get('mode') === 'register' || currentRoute() === '/register'
+  new URLSearchParams(window.location.search).get('mode') === 'register' || currentRoute().split('?')[0] === '/register'
     ? 'register'
     : 'signin';
 
 function render() {
-  if (state.route.startsWith('/shop/')) return void renderShopBalance();
+  const routePath = state.route.split('?')[0];
+  if (routePath.startsWith('/shop/')) return void renderShopBalance();
   // Live mode: require login for all protected views
   if (!api.isAuthenticated()) {
     const mode = initialAuthMode;
@@ -2620,12 +2837,12 @@ function render() {
     }
     return void renderLogin(mode);
   }
-  if (state.route === '/add-sale') return void renderAddSale();
-  if (state.route === '/pos') return void renderPOS();
-  if (state.route === '/daily-close') return void renderDailyClose();
-  if (state.route === '/overdue') return void renderOverdue();
-  if (state.route === '/review') return void renderReview();
-  if (state.route === '/inventory') {
+  if (routePath === '/add-sale') return void renderAddSale();
+  if (routePath === '/pos') return void renderPOS();
+  if (routePath === '/daily-close') return void renderDailyClose();
+  if (routePath === '/overdue') return void renderOverdue();
+  if (routePath === '/review') return void renderReview();
+  if (routePath === '/inventory') {
     if (!api.isInventoryEnabled()) {
       showError('Inventory management is not enabled.', renderToday, t().today);
       return;
@@ -2792,6 +3009,8 @@ async function renderInventory() {
     const marginPct = kpis.period_gross_margin_percentage;
 
     const newProdLbl = state.lang === 'am' ? '+ አዲስ ዕቃ' : '+ New Product';
+    const csvImportLbl = state.lang === 'am' ? '📥 CSV' : '📥 Import CSV';
+    const isOwner = ['owner', 'admin'].includes((state.user?.role || '').toLowerCase());
     const receiveCtaHtml = canUserReceiveStock()
       ? `
         <div class="inv-receive-cta">
@@ -2801,6 +3020,7 @@ async function renderInventory() {
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="inv-new-product-btn" class="inv-receive-btn" style="background:#fff;color:var(--green-dark);border:1px solid #9ecbb0;" type="button">${newProdLbl}</button>
+            <button id="inv-import-csv-btn" class="inv-receive-btn" style="background:#fff;color:var(--green-dark);border:1px solid #9ecbb0;" type="button">${csvImportLbl}</button>
             <button id="inv-receive-stock-btn" class="inv-receive-btn" type="button">+ ${esc(t().receiveStock)}</button>
           </div>
         </div>
@@ -2873,7 +3093,19 @@ async function renderInventory() {
           </div>
         </div>
       `).join('')
-      : `<div class="empty-inline">${state.lang === 'am' ? 'ምንም እቃ አልተገኘም' : 'No products found.'}</div>`;
+      : isOwner
+        ? `
+          <div class="starter-empty-card" id="inv-starter-pack-card">
+            <h3>📦 ${state.lang === 'am' ? 'ዕቃ ገና አልተመዘገበም' : 'No Products Yet'}</h3>
+            <p>${state.lang === 'am' ? '5 የተለመዱ የኢትዮጵያ ሱቅ ዕቃዎችን (ከባርኮድ ጋር) እና 2 የብድር ደንበኞችን በ1 ንካ ይጫኑ ወይም CSV ይጠቀሙ።' : 'Load 5 realistic Ethiopian retail SKUs (barcodes, ETB prices & initial stock) + 2 sample credit customers in 1 tap, or upload CSV.'}</p>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <button id="inv-seed-starter-btn" class="button primary" type="button">✨ Load Sample Shop Pack / የሙከራ ዕቃዎችን ጫን</button>
+              <button id="inv-empty-csv-btn" class="button outline" type="button">${csvImportLbl}</button>
+            </div>
+            <p class="form-feedback" id="inv-starter-feedback" role="status" aria-live="polite" style="margin-top:8px;"></p>
+          </div>
+        `
+        : `<div class="empty-inline">${state.lang === 'am' ? 'ምንም እቃ አልተገኘም' : 'No products found.'}</div>`;
 
     const content = `
       <section class="section-block" style="padding-top:0;">
@@ -2935,6 +3167,19 @@ async function renderInventory() {
 
     document.querySelector<HTMLButtonElement>('#inv-new-product-btn')?.addEventListener('click', () => {
       openCreateProductDrawer();
+    });
+    document.querySelector<HTMLButtonElement>('#inv-import-csv-btn')?.addEventListener('click', () => {
+      openCsvImportDrawer(() => renderInventory());
+    });
+    document.querySelector<HTMLButtonElement>('#inv-empty-csv-btn')?.addEventListener('click', () => {
+      openCsvImportDrawer(() => renderInventory());
+    });
+    document.querySelector<HTMLButtonElement>('#inv-seed-starter-btn')?.addEventListener('click', (ev) => {
+      void seedStarterPackAndRefresh(
+        ev.currentTarget as HTMLButtonElement,
+        document.querySelector<HTMLElement>('#inv-starter-feedback'),
+        () => renderInventory(),
+      );
     });
     document.querySelector<HTMLButtonElement>('#inv-receive-stock-btn')?.addEventListener('click', () => {
       void openReceiveStockDrawer();

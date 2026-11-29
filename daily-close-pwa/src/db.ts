@@ -608,8 +608,8 @@ export async function checkAndLockPersistentStorage(): Promise<StorageHealth> {
       usageBytes = estimate.usage;
       if (quotaBytes !== undefined && usageBytes !== undefined) {
         availableBytes = Math.max(0, quotaBytes - usageBytes);
-        // Alert if available free quota is less than 100 Megabytes
-        if (availableBytes < 100 * 1024 * 1024) {
+        // Alert if available free quota is less than 50 Megabytes
+        if (availableBytes < 50 * 1024 * 1024) {
           isCriticallyLow = true;
         }
       }
