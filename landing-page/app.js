@@ -12,6 +12,7 @@
   var CONFIG = {
     appUrl: readMeta('dc-app-url', '/app/').replace(/\/+$/, '') || '/app',
     whatsappNumber: readMeta('dc-whatsapp-number', '251925400140').replace(/[^\d]/g, ''),
+    telegramUrl: readMeta('dc-telegram-url', 'https://t.me/+251925400140'),
     supportPhone: readMeta('dc-support-phone', '+251 92 540 0140'),
     supportPhoneSecondary: readMeta('dc-support-phone-secondary', '+251 71 504 5480'),
     supportEmail: readMeta('dc-support-email', 'nohabig3@gmail.com'),
@@ -27,8 +28,9 @@
       heroHeadline: 'Stop Fake Screenshots, Missing Cash, and Lost Credit.',
       heroSub:
         'Built for Ethiopian retail and wholesale owners. Control POS sales, Telebirr & CBE payment verification, customer credit (defter), inventory, and end-of-day cash closing from one offline-first Android app.',
-      ctaOpenApp: 'Open App',
+      ctaHeroPrimary: 'Start Free — No Download Needed',
       ctaCreateShop: 'Create Free Shop Account',
+      ctaWhatsappHero: 'Book Demo (WhatsApp)',
       ctaWhatsapp: 'Book Free Shop Demo (WhatsApp)',
       whatsappMessage:
         'Hello Daily Close / ሰላም Daily Close — I would like to book a free shop demo (POS, Telebirr/CBE verification & Defter).',
@@ -39,6 +41,14 @@
       check1: 'Telebirr 127 & CBE SMS matched · 0 fake slips',
       check2: 'IndexedDB POS queue synced · 0 lost sales',
       check3: 'Credit limits enforced · Bilingual WhatsApp receipts',
+      calcEyebrow: 'MONTHLY LEAKAGE ESTIMATOR',
+      calcTitle: 'How Much Cash & Credit Is Slipping Away Each Month?',
+      calcSub: 'Slide to match your shop turnover and see estimated monthly loss from unverified transfers and forgotten defter credit.',
+      calcSalesLbl: 'Daily Sales in ETB',
+      calcCreditLbl: 'Credit Sales %',
+      calcResultLbl: 'Estimated Monthly Cash & Defter Leak',
+      calcBreakdownPrefix: 'Unverified transfers/cash + uncollected credit (~26 days/mo)',
+      calcCta: 'Start Free — Stop This Leak',
       pillarsEyebrow: 'BUILT FOR REAL SHOP RISKS',
       pillarsTitle: 'How Daily Close Protects Your Shop',
       pillarsSub:
@@ -70,32 +80,45 @@
         'MOR Non-Fiscal Internal Commercial Slip: Daily Close receipts and summaries are internal commercial records for shop control — not an official Ministry of Revenues fiscal tax receipt.',
       footerContactTitle: 'Addis Ababa Partner & Support',
       footerPhoneLabel: 'WhatsApp / Ethio Telecom:',
+      footerTelegramLabel: 'Telegram Support:',
+      footerTelegramCta: 'Message on Telegram',
       footerPhoneSecondaryLabel: 'Safaricom Ethiopia:',
       footerEmailLabel: 'Support Email:',
       footerAddress: 'Addis Ababa, Ethiopia · Mon–Sat 08:30–18:30 EAT',
       pricingEyebrow: 'TRANSPARENT ETB PLANS',
+      pricingBadge: 'Onboarding First 10 Addis Ababa Pilot Shops',
       pricingTitle: 'Pricing Built for Ethiopian Shops',
       pricingSub: 'Start free in 5 minutes with zero upfront hardware fees. Upgrade only when your team grows.',
-      plan1Name: 'Starter / Pilot',
-      plan1Price: 'Free',
+      plan1Name: 'Pilot Starter',
+      plan1Price: 'Free / 0 ETB',
       plan1Desc: 'For single-counter shops starting digital cash close & credit control.',
       plan1F1: 'Offline Android POS & 127/CBE SMS sync',
       plan1F2: 'Defter credit ledger & 5-min starter pack',
       plan1F3: 'End-of-day drawer reconciliation',
-      plan2Name: 'Business',
+      plan2Name: 'Shop Growth',
       planPopular: 'Popular',
-      plan2Price: '950 ETB/mo',
+      plan2Price: '950 ETB/month',
       plan2Desc: 'Full control for busy retail stores, supermarkets & staff teams.',
       plan2F1: 'Multi-staff RBAC (Owner, Manager, Cashier)',
       plan2F2: 'Signed WhatsApp customer balance links',
       plan2F3: 'Inventory margin & low-stock alerts',
-      plan2Cta: 'Start Business Pilot',
-      plan3Name: 'Wholesale',
+      plan2Cta: 'Start Free',
+      plan3Name: 'Wholesale Multi-Branch',
       plan3Price: 'Custom',
       plan3Desc: 'Tailored for wholesalers, distributors & multi-warehouse groups.',
       plan3F1: 'Multi-warehouse stock transfers & batches',
       plan3F2: 'CSV bulk migration & WhatsApp onboarding',
       plan3F3: 'Sovereign Ethiopian hosting & SLA',
+      faqEyebrow: 'COMMON MERCHANT QUESTIONS',
+      faqTitle: 'Frequently Asked Questions',
+      faqQ1: 'How does 127 Telebirr & CBE verification work without invasive permissions?',
+      faqA1: 'Daily Close never asks for SMS-inbox background access or bank PINs. Paste or share a 127 Telebirr / CBE credit SMS or scan the receipt QR code; Daily Close extracts the exact ETB amount and blocks duplicate transaction IDs.',
+      faqQ2: 'What happens if a phone is stolen or Chrome cache clears?',
+      faqA2: 'Signed-in shops sync every POS sale, defter balance, and stock movement to cloud PostgreSQL. Sign in on your new phone to restore all records, and install the app to your Home Screen to lock local offline storage.',
+      faqQ3: 'How do Cashier vs. Owner role locks work?',
+      faqA3: 'Owners control staff access: Cashiers record POS sales and customer repayments fast without viewing wholesale purchase costs, editing prices, voiding invoices, or approving credit overrides.',
+      faqQ4: 'Does Daily Close replace our Ministry of Revenues (MOR) fiscal machine?',
+      faqA4: 'No. Daily Close issues Non-Fiscal internal commercial slips for inventory, defter credit, and cash close control, running cleanly alongside your official MOR cash register.',
       termsLink: 'Terms of Service',
       privacyLink: 'Privacy Policy (Proclamation No. 1321/2024)',
       legal: {
@@ -169,7 +192,9 @@
       heroSub:
         'ለኢትዮጵያ የችርቻሮ እና የጅምላ ሱቅ ባለቤቶች የተዘጋጀ። የሽያጭ መዝገብ (POS)፣ የቴሌብር እና የሲቢኢ ክፍያ ማረጋገጫ፣ የደንበኞች ብድር (ደፍተር)፣ የእቃ ክምችት እና የዕለት ገንዘብ መዝጊያን በአንድ ያለ ኢንተርኔት በሚሰራ የአንድሮይድ መተግበሪያ ይቆጣጠሩ።',
       ctaOpenApp: 'መተግበሪያውን ክፈት',
+      ctaHeroPrimary: 'በነጻ ይጀምሩ — ዳውንሎድ አያስፈልግም',
       ctaCreateShop: 'አዲስ ሱቅ ይክፈቱ',
+      ctaWhatsappHero: 'በዋትስአፕ ይጠይቁ',
       ctaWhatsapp: 'በዋትስአፕ ይጠይቁ',
       whatsappMessage:
         'ሰላም Daily Close / Hello Daily Close — ለሱቄ ነፃ የሙከራ ማሳያ (Demo) በዋትስአፕ ማግኘት እፈልጋለሁ።',
@@ -180,6 +205,14 @@
       check1: 'የቴሌብር 127 እና ሲቢኢ SMS ተመሳክሯል · 0 የውሸት ደረሰኝ',
       check2: 'ከመስመር ውጭ POS ተቀምጧል · ምንም ሽያጭ አይጠፋም',
       check3: 'የብድር ገደብ ተከብሯል · የአማርኛ/እንግሊዝኛ ዋትስአፕ ደረሰኝ',
+      calcEyebrow: 'የወርሃዊ ኪሳራ ስሌት',
+      calcTitle: 'በየወሩ ምን ያህል ጥሬ ገንዘብ እና የደፍተር ብድር እየጠፋ ነው?',
+      calcSub: 'የሱቅዎን የዕለት ሽያጭ እና የብድር መጠን ያስተካክሉ፤ ያልተረጋገጠ ዝውውር እና የጠፋ ደፍተር ኪሳራን ይመልከቱ።',
+      calcSalesLbl: 'የዕለት ሽያጭ (ብር)',
+      calcCreditLbl: 'የብድር ሽያጭ (%)',
+      calcResultLbl: 'በየወሩ ሊጠፋ የሚችል ግምት',
+      calcBreakdownPrefix: 'ያልተረጋገጠ ዝውውር + የተረሳ ደፍተር (26 የሥራ ቀን)',
+      calcCta: 'በነጻ ይጀምሩ — ገንዘብዎን ይጠብቁ',
       pillarsEyebrow: 'ለሱቅ ስጋቶች ትክክለኛ መፍትሄ',
       pillarsTitle: 'Daily Close ሱቅዎን እንዴት ይጠብቃል',
       pillarsSub: 'እያንዳንዱ ብር፣ ዝውውር፣ ከመስመር ውጭ ሽያጭ እና የብድር ሂሳብ እንዴት እንደሚረጋገጥ ለማየት ከታች ይንኩ።',
@@ -209,32 +242,45 @@
         'የገቢዎች ሚኒስቴር (MOR) ግልጽነት፡ በDaily Close የሚዘጋጁ ደረሰኞች የውስጥ የሽያጭ መመዝገቢያ ናቸው — የግብር (MOR) ፊስካል ደረሰኝ አይደሉም።',
       footerContactTitle: 'የአዲስ አበባ ድጋፍ እና አድራሻ',
       footerPhoneLabel: 'ዋትስአፕ / ኢትዮ ቴሌኮም:',
+      footerTelegramLabel: 'የቴሌግራም ድጋፍ:',
+      footerTelegramCta: 'በቴሌግራም ያግኙን',
       footerPhoneSecondaryLabel: 'ሳፋሪኮም ኢትዮጵያ:',
       footerEmailLabel: 'የድጋፍ ኢሜይል:',
       footerAddress: 'አዲስ አበባ፣ ኢትዮጵያ · ሰኞ–ቅዳሜ 08:30–18:30 EAT',
       pricingEyebrow: 'ግልጽ የብር እቅዶች',
+      pricingBadge: 'በአዲስ አበባ የመጀመሪያ 10 የሙከራ ሱቆችን በማስገባት ላይ',
       pricingTitle: 'ለኢትዮጵያ ሱቆች የተዘጋጀ ዋጋ',
       pricingSub: 'ያለ ምንም ቅድመ ክፍያ በ5 ደቂቃ ውስጥ በነፃ ይጀምሩ። ሱቅዎ ሲያድግ ብቻ ያሳድጉ።',
-      plan1Name: 'Starter / Pilot',
-      plan1Price: 'ነፃ (Free)',
+      plan1Name: 'Pilot Starter',
+      plan1Price: 'ነፃ / 0 ብር',
       plan1Desc: 'ዕለታዊ ጥሬ ገንዘብ እና የደፍተር ብድርን በዲጂታል ለሚጀምሩ ሱቆች።',
       plan1F1: 'ያለ ኢንተርኔት POS እና የ127/CBE SMS ማመሳከሪያ',
       plan1F2: 'የደፍተር ብድር መዝገብ እና የሙከራ ዕቃ ጥቅል',
       plan1F3: 'የምሽት የሳጥን ገንዘብ ማመሳከሪያ',
-      plan2Name: 'Business',
+      plan2Name: 'Shop Growth',
       planPopular: 'ተወዳጅ',
       plan2Price: '950 ብር/ወር',
       plan2Desc: 'ለተጨናነቁ የችርቻሮ ሱቆች፣ ሚኒማርኬቶች እና ቡድኖች ሙሉ ቁጥጥር።',
       plan2F1: 'የብዙ ሰራተኞች RBAC ፈቃድ (ባለቤት/ማኔጀር/ካሸር)',
       plan2F2: 'የተፈረመ የዋትስአፕ የደንበኛ ቀሪ ሂሳብ አገናኝ',
       plan2F3: 'የትርፍ ህዳግ እና የእቃ ማለቂያ ማንቂያዎች',
-      plan2Cta: 'የBusiness ሙከራ ይጀምሩ',
-      plan3Name: 'Wholesale',
+      plan2Cta: 'በነጻ ይጀምሩ',
+      plan3Name: 'Wholesale Multi-Branch',
       plan3Price: 'በስምምነት (Custom)',
       plan3Desc: 'ለጅምላ ነጋዴዎች፣ አከፋፋዮች እና ባለብዙ መጋዘን ድርጅቶች።',
       plan3F1: 'የብዙ መጋዘን ዝውውር እና የባች ክትትል',
       plan3F2: 'የCSV ዕቃ ማስገቢያ እና በዋትስአፕ ስልጠና',
       plan3F3: 'በኢትዮጵያ ሰርቨር ማስተናገድ እና SLA ድጋፍ',
+      faqEyebrow: 'ተደጋጋሚ ጥያቄዎች',
+      faqTitle: 'የነጋዴዎች ጥያቄ እና መልስ',
+      faqQ1: 'የ127 ቴሌብር እና የሲቢኢ ማረጋገጫ የስልክ መልዕክትን ሳይፈትሽ እንዴት ይሰራል?',
+      faqA1: 'Daily Close የSMS ሳጥንን በድብቅ አያነብም ወይም የባንክ ሚስጥር ቁጥር አይጠይቅም። የ127/CBE መልዕክትን ይለጥፉ ወይም QR ይቃኙ፤ መተግበሪያው ትክክለኛውን ብር ያረጋግጣል፣ የተደገመ ቁጥርን ያግዳል።',
+      faqQ2: 'ስልክ ቢጠፋ ወይም የChrome መረጃ ቢጸዳ መረጃው እንዴት ይመለሳል?',
+      faqA2: 'መግቢያ ያለው ሱቅ እያንዳንዱን ሽያጭ፣ ደፍተር እና ክምችት በCloud PostgreSQL ያስቀምጣል። በአዲስ ስልክ ሲገቡ መረጃው በሙሉ ይመለሳል፤ Add to Home Screen በማድረግ የስልክ ማከማቻን ይቆልፉ።',
+      faqQ3: 'የካሸር (Cashier) እና የባለቤት (Owner) ፈቃድ እንዴት ይለያያል?',
+      faqA3: 'ባለቤቱ ፈቃዶችን ይቆጣጠራል፦ ካሸሮች የግዢ ዋጋ (Cost) ሳያዩ፣ ዋጋ ሳይቀይሩ ወይም ደረሰኝ ሳይሰርዙ POS ሽያጭ እና ክፍያ ብቻ በፍጥነት ይመዘግባሉ።',
+      faqQ4: 'Daily Close የገቢዎች ሚኒስቴር (MOR) ፊስካል ማሽንን ይተካል?',
+      faqA4: 'አይተካም። Daily Close ለዕለታዊ የሳጥን ሂሳብ፣ ክምችት እና ደፍተር የሚያገለግል የውስጥ (Non-Fiscal) ደረሰኝ ሲሆን ከህጋዊ የMOR ካሽ ሬጂስተር ጋር ጎን ለጎን ይሠራል።',
       termsLink: 'የአገልግሎት ውል (Terms)',
       privacyLink: 'የግላዊነት ፖሊሲ (አዋጅ 1321/2024)',
       legal: {
@@ -404,6 +450,10 @@
       waLinks[k].setAttribute('href', waUrl);
     }
 
+    var tgLink = document.getElementById('support-telegram-link');
+    if (tgLink) {
+      tgLink.setAttribute('href', CONFIG.telegramUrl);
+    }
     var phoneLink = document.getElementById('support-phone-link');
     if (phoneLink) {
       phoneLink.textContent = CONFIG.supportPhone;
@@ -419,6 +469,29 @@
       emailLink.textContent = CONFIG.supportEmail;
       emailLink.setAttribute('href', 'mailto:' + CONFIG.supportEmail);
     }
+  }
+
+  function renderCalculator() {
+    var salesInput = document.getElementById('calc-daily-sales');
+    var creditInput = document.getElementById('calc-credit-pct');
+    var salesOut = document.getElementById('calc-sales-out');
+    var creditOut = document.getElementById('calc-credit-out');
+    var leakEl = document.getElementById('calc-monthly-leak');
+    if (!salesInput || !creditInput || !leakEl) return;
+
+    var dailySales = Math.max(0, parseInt(salesInput.value || '15000', 10));
+    var creditPct = Math.max(0, parseInt(creditInput.value || '25', 10));
+    var monthlySales = dailySales * 26;
+    var monthlyCredit = Math.round((monthlySales * creditPct) / 100);
+    var transferGap = Math.round(monthlySales * 0.008);
+    var defterGap = Math.round(monthlyCredit * 0.03);
+    var totalLeak = transferGap + defterGap;
+
+    var unit = activeLang === 'am' ? ' ብር' : ' ETB';
+    var perMo = activeLang === 'am' ? ' ብር / በወር' : ' ETB / mo';
+    if (salesOut) salesOut.textContent = dailySales.toLocaleString('en-US') + unit;
+    if (creditOut) creditOut.textContent = creditPct + '%';
+    leakEl.textContent = totalLeak.toLocaleString('en-US') + perMo;
   }
 
   function applyLanguage(lang, persist) {
@@ -446,6 +519,7 @@
     syncLinks(dict);
     renderInspector();
     renderLegalModal();
+    renderCalculator();
 
     if (persist) {
       try {
@@ -500,6 +574,11 @@
       setPillar(pillarId);
     });
   }
+
+  var calcSalesEl = document.getElementById('calc-daily-sales');
+  var calcCreditEl = document.getElementById('calc-credit-pct');
+  if (calcSalesEl) calcSalesEl.addEventListener('input', renderCalculator);
+  if (calcCreditEl) calcCreditEl.addEventListener('input', renderCalculator);
 
   var legalBtns = document.querySelectorAll('[data-legal-open]');
   for (var l = 0; l < legalBtns.length; l += 1) {

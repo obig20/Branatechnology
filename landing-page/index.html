@@ -13,6 +13,7 @@
     <!-- Deployment CTA & Contact Configuration (override here or via Nginx/sed per environment) -->
     <meta name="dc-app-url" content="/app/" />
     <meta name="dc-whatsapp-number" content="251925400140" />
+    <meta name="dc-telegram-url" content="https://t.me/+251925400140" />
     <meta name="dc-support-phone" content="+251 92 540 0140" />
     <meta name="dc-support-phone-secondary" content="+251 71 504 5480" />
     <meta name="dc-support-email" content="nohabig3@gmail.com" />
@@ -65,12 +66,9 @@
             </p>
 
             <div class="cta-group">
-              <a class="btn btn-primary" data-cta="open-app" href="/app/">
-                <span data-i18n="ctaOpenApp">Open App</span>
+              <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register">
+                <span data-i18n="ctaHeroPrimary">Start Free — No Download Needed</span>
                 <span aria-hidden="true">→</span>
-              </a>
-              <a class="btn btn-secondary" data-cta="create-account" href="/app/?mode=register" data-i18n="ctaCreateShop">
-                Create Free Shop Account
               </a>
               <a
                 class="btn btn-whatsapp"
@@ -78,9 +76,9 @@
                 href="https://wa.me/251925400140?text=Hello%20Daily%20Close%20%2F%20%E1%88%B0%E1%88%8B%E1%88%9D%20Daily%20Close%20%E2%80%94%20I%20would%20like%20to%20book%20a%20free%20shop%20demo."
                 target="_blank"
                 rel="noopener noreferrer"
-                data-i18n="ctaWhatsapp"
+                data-i18n="ctaWhatsappHero"
               >
-                Book Free Shop Demo (WhatsApp)
+                Book Demo (WhatsApp)
               </a>
             </div>
 
@@ -114,6 +112,43 @@
               </li>
             </ul>
           </aside>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="calculator" aria-labelledby="calc-title">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="calcEyebrow">MONTHLY LEAKAGE ESTIMATOR</span>
+            <h2 id="calc-title" data-i18n="calcTitle">How Much Cash &amp; Credit Is Slipping Away Each Month?</h2>
+            <p class="section-sub" data-i18n="calcSub">Slide to match your shop turnover and see estimated monthly loss from unverified transfers and forgotten defter credit.</p>
+          </div>
+
+          <div class="calc-card">
+            <div class="calc-sliders">
+              <div class="calc-field">
+                <label for="calc-daily-sales">
+                  <span data-i18n="calcSalesLbl">Daily Sales in ETB</span>
+                  <output id="calc-sales-out" for="calc-daily-sales">15,000 ETB</output>
+                </label>
+                <input class="calc-range" id="calc-daily-sales" type="range" min="1000" max="150000" step="500" value="15000" />
+              </div>
+
+              <div class="calc-field">
+                <label for="calc-credit-pct">
+                  <span data-i18n="calcCreditLbl">Credit Sales %</span>
+                  <output id="calc-credit-out" for="calc-credit-pct">25%</output>
+                </label>
+                <input class="calc-range" id="calc-credit-pct" type="range" min="5" max="80" step="5" value="25" />
+              </div>
+            </div>
+
+            <div class="calc-result" aria-live="polite">
+              <span class="eyebrow" data-i18n="calcResultLbl">Estimated Monthly Cash &amp; Defter Leak</span>
+              <strong id="calc-monthly-leak">6,045 ETB / mo</strong>
+              <small id="calc-breakdown" data-i18n="calcBreakdownPrefix">Unverified transfers/cash + uncollected credit (~26 days/mo)</small>
+              <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register" data-i18n="calcCta">Start Free — Stop This Leak</a>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -215,14 +250,15 @@
         <div class="container">
           <div class="section-head">
             <span class="eyebrow" data-i18n="pricingEyebrow">TRANSPARENT ETB PLANS</span>
+            <span class="pilot-badge" data-i18n="pricingBadge">Onboarding First 10 Addis Ababa Pilot Shops</span>
             <h2 id="pricing-title" data-i18n="pricingTitle">Pricing Built for Ethiopian Shops</h2>
             <p class="section-sub" data-i18n="pricingSub">Start free in 5 minutes with zero upfront hardware fees. Upgrade only when your team grows.</p>
           </div>
 
           <div class="pricing-grid">
             <article class="price-card">
-              <span class="price-tier" data-i18n="plan1Name">Starter / Pilot</span>
-              <strong class="price-amount" data-i18n="plan1Price">Free</strong>
+              <span class="price-tier" data-i18n="plan1Name">Pilot Starter</span>
+              <strong class="price-amount" data-i18n="plan1Price">Free / 0 ETB</strong>
               <p class="price-desc" data-i18n="plan1Desc">For single-counter shops starting digital cash close &amp; credit control.</p>
               <ul class="price-list">
                 <li data-i18n="plan1F1">Offline Android POS &amp; 127/CBE SMS sync</li>
@@ -234,21 +270,21 @@
 
             <article class="price-card is-featured">
               <div class="price-head">
-                <span class="price-tier" data-i18n="plan2Name">Business</span>
+                <span class="price-tier" data-i18n="plan2Name">Shop Growth</span>
                 <span class="price-badge" data-i18n="planPopular">Popular</span>
               </div>
-              <strong class="price-amount" data-i18n="plan2Price">950 ETB/mo</strong>
+              <strong class="price-amount" data-i18n="plan2Price">950 ETB/month</strong>
               <p class="price-desc" data-i18n="plan2Desc">Full control for busy retail stores, supermarkets &amp; staff teams.</p>
               <ul class="price-list">
                 <li data-i18n="plan2F1">Multi-staff RBAC (Owner, Manager, Cashier)</li>
                 <li data-i18n="plan2F2">Signed WhatsApp customer balance links</li>
                 <li data-i18n="plan2F3">Inventory margin &amp; low-stock alerts</li>
               </ul>
-              <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register" data-i18n="plan2Cta">Start Business Pilot</a>
+              <a class="btn btn-primary" data-cta="create-account" href="/app/?mode=register" data-i18n="plan2Cta">Start Free</a>
             </article>
 
             <article class="price-card">
-              <span class="price-tier" data-i18n="plan3Name">Wholesale</span>
+              <span class="price-tier" data-i18n="plan3Name">Wholesale Multi-Branch</span>
               <strong class="price-amount" data-i18n="plan3Price">Custom</strong>
               <p class="price-desc" data-i18n="plan3Desc">Tailored for wholesalers, distributors &amp; multi-warehouse groups.</p>
               <ul class="price-list">
@@ -258,6 +294,34 @@
               </ul>
               <a class="btn btn-whatsapp" data-cta="whatsapp-demo" href="https://wa.me/251925400140" target="_blank" rel="noopener noreferrer" data-i18n="ctaWhatsapp">Book Free Shop Demo (WhatsApp)</a>
             </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="faq" aria-labelledby="faq-title">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="faqEyebrow">COMMON MERCHANT QUESTIONS</span>
+            <h2 id="faq-title" data-i18n="faqTitle">Frequently Asked Questions</h2>
+          </div>
+
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary data-i18n="faqQ1">How does 127 Telebirr &amp; CBE verification work without invasive permissions?</summary>
+              <p data-i18n="faqA1">Daily Close never asks for SMS-inbox background access or bank PINs. Paste or share a 127 Telebirr / CBE credit SMS or scan the receipt QR code; Daily Close extracts the exact ETB amount and blocks duplicate transaction IDs.</p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faqQ2">What happens if a phone is stolen or Chrome cache clears?</summary>
+              <p data-i18n="faqA2">Signed-in shops sync every POS sale, defter balance, and stock movement to cloud PostgreSQL. Sign in on your new phone to restore all records, and install the app to your Home Screen to lock local offline storage.</p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faqQ3">How do Cashier vs. Owner role locks work?</summary>
+              <p data-i18n="faqA3">Owners control staff access: Cashiers record POS sales and customer repayments fast without viewing wholesale purchase costs, editing prices, voiding invoices, or approving credit overrides.</p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faqQ4">Does Daily Close replace our Ministry of Revenues (MOR) fiscal machine?</summary>
+              <p data-i18n="faqA4">No. Daily Close issues Non-Fiscal internal commercial slips for inventory, defter credit, and cash close control, running cleanly alongside your official MOR cash register.</p>
+            </details>
           </div>
         </div>
       </section>
@@ -295,6 +359,10 @@
             <li>
               <span data-i18n="footerPhoneLabel">WhatsApp / Ethio Telecom:</span>
               <a id="support-phone-link" href="tel:+251925400140">+251 92 540 0140</a>
+            </li>
+            <li>
+              <span data-i18n="footerTelegramLabel">Telegram Support:</span>
+              <a id="support-telegram-link" href="https://t.me/+251925400140" target="_blank" rel="noopener noreferrer" data-i18n="footerTelegramCta">Message on Telegram</a>
             </li>
             <li>
               <span data-i18n="footerPhoneSecondaryLabel">Safaricom Ethiopia:</span>

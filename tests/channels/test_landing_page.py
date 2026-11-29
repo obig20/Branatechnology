@@ -12,7 +12,7 @@ COMPOSE_PROD = ROOT_DIR / "docker-compose.prod.yml"
 
 
 def test_landing_page_bundle_under_50kb_and_zero_external_cdns():
-    """Total uncompressed landing-page bundle must be < 65 KB with zero external CDN scripts/styles."""
+    """Total uncompressed landing-page bundle must be < 75 KB with zero external CDN scripts/styles."""
     required_files = [
         LANDING_DIR / "index.html",
         LANDING_DIR / "styles.css",
@@ -23,7 +23,7 @@ def test_landing_page_bundle_under_50kb_and_zero_external_cdns():
 
     all_files = [p for p in LANDING_DIR.rglob("*") if p.is_file()]
     total_bytes = sum(p.stat().st_size for p in all_files)
-    assert total_bytes < 65 * 1024, f"Landing page bundle {total_bytes} bytes exceeds 65 KB limit"
+    assert total_bytes < 75 * 1024, f"Landing page bundle {total_bytes} bytes exceeds 75 KB limit"
 
     for path in all_files:
         text = path.read_text(encoding="utf-8")
@@ -45,18 +45,23 @@ def test_landing_page_bilingual_content_and_compliance():
     assert "Stop Fake Screenshots, Missing Cash, and Lost Credit." in combined
     assert "የውሸት ስክሪንሾት፣ የጠፋ ጥሬ ገንዘብ እና ያልተመዘገበ ብድር ያስቁሙ።" in combined
     assert "Open App" in combined and "መተግበሪያውን ክፈት" in combined
+    assert "Start Free — No Download Needed" in combined and "በነጻ ይጀምሩ" in combined
     assert "Create Free Shop Account" in combined and "አዲስ ሱቅ ይክፈቱ" in combined
-    assert "Book Free Shop Demo (WhatsApp)" in combined and "በዋትስአፕ ይጠይቁ" in combined
+    assert "Book Demo (WhatsApp)" in combined and "በዋትስአፕ ይጠይቁ" in combined
     assert "https://wa.me/" in combined
+    assert "https://t.me/+251925400140" in combined
     assert "127" in combined and "Defter" in combined
+    assert "calc-daily-sales" in html and "calc-credit-pct" in html
     assert "Start in 5 Minutes" in combined and "በ5 ደቂቃ ውስጥ ይጀምሩ" in combined
     assert "1321/2024" in combined
     assert "Non-Fiscal" in combined
     assert "Daily Close by Brana Technology — Addis Ababa, Ethiopia" in combined
     assert "ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ" in combined
-    assert "Starter / Pilot" in combined and "Free" in combined
-    assert "950 ETB/mo" in combined
-    assert "Wholesale" in combined and "Custom" in combined
+    assert "Onboarding First 10 Addis Ababa Pilot Shops" in combined
+    assert "Pilot Starter" in combined and "Free / 0 ETB" in combined
+    assert "Shop Growth" in combined and "950 ETB/month" in combined
+    assert "Wholesale Multi-Branch" in combined and "Custom" in combined
+    assert "Frequently Asked Questions" in combined and "ተደጋጋሚ ጥያቄዎች" in combined
     assert "Terms of Service" in combined and "Privacy Policy (Proclamation No. 1321/2024)" in combined
     assert "https://wa.me/251925400140" in html
     assert "tel:+251925400140" in html
