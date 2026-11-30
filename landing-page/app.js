@@ -20,191 +20,131 @@
 
   var COPY = {
     en: {
-      pageTitle: 'Daily Close by Brana Technology — Stop Fake Screenshots, Missing Cash, and Lost Credit',
-      skip: 'Skip to content',
-      brandTag: 'Shop Control · Ethiopia',
-      navOpenApp: 'Open App',
-      heroBadge: 'Offline-First Android POS & Ledger · Ethiopia',
-      heroHeadline: 'Stop Fake Screenshots, Missing Cash, and Lost Credit.',
-      heroSub:
-        'Built for Ethiopian retail and wholesale owners. Control POS sales, Telebirr & CBE payment verification, customer credit (defter), inventory, and end-of-day cash closing from one offline-first Android app.',
-      ctaHeroPrimary: 'Start Free — No Download Needed',
-      ctaCreateShop: 'Create Free Shop Account',
-      ctaWhatsappHero: 'Book Demo (WhatsApp)',
-      ctaWhatsapp: 'Book Free Shop Demo (WhatsApp)',
-      whatsappMessage:
-        'Hello Daily Close / ሰላም Daily Close — I would like to book a free shop demo (POS, Telebirr/CBE verification & Defter).',
-      heroProof: '< 1s on 3G · No heavy Play Store download · Works through power & network outages',
-      previewStatus: 'Evening Drawer Ready · 100% Verified',
-      formulaLabel: 'Expected Drawer Cash',
-      formulaEq: 'Sales (12,400) + Repayments (3,200) − Expenses (1,350)',
-      check1: 'Telebirr 127 & CBE SMS matched · 0 fake slips',
-      check2: 'IndexedDB POS queue synced · 0 lost sales',
-      check3: 'Credit limits enforced · Bilingual WhatsApp receipts',
-      calcEyebrow: 'MONTHLY LEAKAGE ESTIMATOR',
-      calcTitle: 'How Much Cash & Credit Is Slipping Away Each Month?',
-      calcSub: 'Slide to match your shop turnover and see estimated monthly loss from unverified transfers and forgotten defter credit.',
-      calcSalesLbl: 'Daily Sales in ETB',
-      calcCreditLbl: 'Credit Sales %',
-      calcResultLbl: 'Estimated Monthly Cash & Defter Leak',
-      calcBreakdownPrefix: 'Unverified transfers/cash + uncollected credit (~26 days/mo)',
-      calcCta: 'Start Free — Stop This Leak',
-      pillarsEyebrow: 'BUILT FOR REAL SHOP RISKS',
-      pillarsTitle: 'How Daily Close Protects Your Shop',
-      pillarsSub:
-        'Tap any pillar to inspect how Daily Close verifies every transfer, offline sale, customer credit balance, and closing drawer count.',
-      p1Title: 'Anti-Fake Telebirr & CBE Verification',
-      p1Body: 'QR receipt check + 127/CBE SMS-to-sale sync that blocks duplicate and reused transfer screenshots.',
-      p2Title: '100% Offline-First Android POS & Camera Scanner',
-      p2Body: 'Works through internet and power outages, syncing automatically when mobile signal returns.',
-      p3Title: 'Smart Customer Credit (Defter) & WhatsApp Receipts',
-      p3Body: 'Custom ETB credit limits per customer + instant bilingual balance receipts and confirmation links.',
-      p4Title: 'End-of-Day Daily Close & Profit Briefing',
-      p4Body: 'Cash drawer reconciliation (Sales + Repayments − Expenses = Expected Cash) + daily margin & restock insights.',
-      stepsEyebrow: 'ZERO COMPLEX SETUP',
-      stepsTitle: 'Start in 5 Minutes',
-      s1Title: 'Open on Android Chrome & Tap Install App',
-      s1Body: 'No heavy Play Store download required. Installs straight to your home screen in seconds on 3G.',
-      s2Title: 'Scan Products & Set Credit Limits',
-      s2Body: 'Scan your existing products with the phone camera and set custom ETB credit limits per customer.',
-      s3Title: 'Close Your Cash Drawer With Confidence',
-      s3Body: 'Reconcile expected cash, Telebirr/CBE transfers, and daily profit & restock alerts every evening.',
-      footerCompanyHeading: 'Daily Close by Brana Technology — Addis Ababa, Ethiopia',
-      footerSme:
-        'Designed in Addis Ababa for Ethiopian retail & wholesale SMEs — Merkato, Piassa, Bole, and regional trading hubs.',
-      footerCopyright: '© 2026 Brana Technology (ብራና ቴክኖሎጂ). All rights reserved.',
-      footerComplianceTitle: 'Compliance & Data Protection',
-      footerDataLaw:
-        'Brana Technology acts as Data Processor under Ethiopian Personal Data Protection Proclamation No. 1321/2024 (explicit merchant consent, strict multi-tenant isolation, and sovereign Ethiopian hosting support).',
-      footerMor:
-        'MOR Non-Fiscal Internal Commercial Slip: Daily Close receipts and summaries are internal commercial records for shop control — not an official Ministry of Revenues fiscal tax receipt.',
-      footerContactTitle: 'Addis Ababa Partner & Support',
-      footerPhoneLabel: 'WhatsApp / Ethio Telecom:',
-      footerTelegramLabel: 'Telegram Support:',
-      footerTelegramCta: 'Message on Telegram',
-      footerPhoneSecondaryLabel: 'Safaricom Ethiopia:',
-      footerEmailLabel: 'Support Email:',
-      footerAddress: 'Addis Ababa, Ethiopia · Mon–Sat 08:30–18:30 EAT',
-      pricingEyebrow: 'TRANSPARENT ETB PLANS',
-      pricingBadge: 'Onboarding First 10 Addis Ababa Pilot Shops',
-      pricingTitle: 'Pricing Built for Ethiopian Shops',
-      pricingSub: 'Start free in 5 minutes with zero upfront hardware fees. Upgrade only when your team grows.',
-      plan1Name: 'Pilot Starter',
-      plan1Price: 'Free / 0 ETB',
-      plan1Desc: 'For single-counter shops starting digital cash close & credit control.',
-      plan1F1: 'Offline Android POS & 127/CBE SMS sync',
-      plan1F2: 'Defter credit ledger & 5-min starter pack',
-      plan1F3: 'End-of-day drawer reconciliation',
-      plan2Name: 'Shop Growth',
-      planPopular: 'Popular',
-      plan2Price: '950 ETB/month',
-      plan2Desc: 'Full control for busy retail stores, supermarkets & staff teams.',
-      plan2F1: 'Multi-staff RBAC (Owner, Manager, Cashier)',
-      plan2F2: 'Signed WhatsApp customer balance links',
-      plan2F3: 'Inventory margin & low-stock alerts',
-      plan2Cta: 'Start Free',
-      plan3Name: 'Wholesale Multi-Branch',
-      plan3Price: 'Custom',
-      plan3Desc: 'Tailored for wholesalers, distributors & multi-warehouse groups.',
-      plan3F1: 'Multi-warehouse stock transfers & batches',
-      plan3F2: 'CSV bulk migration & WhatsApp onboarding',
-      plan3F3: 'Sovereign Ethiopian hosting & SLA',
-      faqEyebrow: 'COMMON MERCHANT QUESTIONS',
-      faqTitle: 'Frequently Asked Questions',
-      faqQ1: 'How does 127 Telebirr & CBE verification work without invasive permissions?',
-      faqA1: 'Daily Close never asks for SMS-inbox background access or bank PINs. Paste or share a 127 Telebirr / CBE credit SMS or scan the receipt QR code; Daily Close extracts the exact ETB amount and blocks duplicate transaction IDs.',
-      faqQ2: 'What happens if a phone is stolen or Chrome cache clears?',
-      faqA2: 'Signed-in shops sync every POS sale, defter balance, and stock movement to cloud PostgreSQL. Sign in on your new phone to restore all records, and install the app to your Home Screen to lock local offline storage.',
-      faqQ3: 'How do Cashier vs. Owner role locks work?',
-      faqA3: 'Owners control staff access: Cashiers record POS sales and customer repayments fast without viewing wholesale purchase costs, editing prices, voiding invoices, or approving credit overrides.',
-      faqQ4: 'Does Daily Close replace our Ministry of Revenues (MOR) fiscal machine?',
-      faqA4: 'No. Daily Close issues Non-Fiscal internal commercial slips for inventory, defter credit, and cash close control, running cleanly alongside your official MOR cash register.',
-      termsLink: 'Terms of Service',
-      privacyLink: 'Privacy Policy (Proclamation No. 1321/2024)',
+      pageTitle: document.title,
+      whatsappMessage: 'Hello Daily Close / ሰላም Daily Close — I would like to book a free shop demo (POS, Telebirr/CBE verification & Defter).',
       legal: {
         terms: {
           title: 'Terms of Service — Daily Close by Brana Technology',
           sections: [
-            { h: '1. Commercial Record Scope (Non-Fiscal)', p: 'Daily Close provides internal POS, inventory, defter credit ledger, and cash reconciliation tools. Slips generated are internal commercial records and are not official Ministry of Revenues (MOR) fiscal tax receipts.' },
-            { h: '2. Merchant Accounts & RBAC Security', p: 'Shop owners control staff roles (Owner, Manager, Cashier, Storekeeper) and safeguard login passwords and shared customer links.' },
-            { h: '3. Offline Sync & Service Availability', p: 'Offline entries queue locally with idempotency keys and reconcile upon reconnect. Subscriptions apply per active store.' }
+            { h: '1. Commercial Record Scope (Non-Fiscal)', p: 'Daily Close provides POS, inventory, defter ledger, and cash reconciliation tools. Generated slips are internal commercial records, not official Ministry of Revenues (MOR) fiscal tax receipts.' },
+            { h: '2. Merchant Accounts & RBAC Security', p: 'Shop owners manage staff roles (Owner, Manager, Cashier, Storekeeper) and safeguard login credentials and customer links.' },
+            { h: '3. Offline Sync & Availability', p: 'Offline entries queue locally with idempotency keys and reconcile upon reconnect.' }
           ]
         },
         privacy: {
           title: 'Privacy Policy (Proclamation No. 1321/2024)',
           sections: [
-            { h: '1. Legal Basis & Role', p: 'Under Ethiopian Personal Data Protection Proclamation No. 1321/2024, the merchant is Data Controller and Brana Technology processes shop records strictly under explicit consent to deliver POS and ledger services.' },
-            { h: '2. Strict Tenant Isolation & Security', p: 'Every tenant is isolated via PostgreSQL Row-Level Security (RLS), Argon2id password hashing, encrypted TLS transport, and HMAC-signed public customer statement links.' },
-            { h: '3. Your Rights', p: 'Brana Technology never sells merchant data. Merchants may request access, export, correction, or deletion of shop records via nohabig3@gmail.com.' }
+            { h: '1. Legal Basis & Role', p: 'Under Ethiopian Personal Data Protection Proclamation No. 1321/2024, the merchant is Data Controller and Brana Technology processes shop records strictly under explicit consent.' },
+            { h: '2. Strict Tenant Isolation', p: 'Every tenant is isolated via PostgreSQL Row-Level Security (RLS), Argon2id password hashing, TLS, and HMAC-signed public customer statement links.' },
+            { h: '3. Merchant Rights', p: 'We never sell merchant data. Request export, correction, or deletion anytime at nohabig3@gmail.com.' }
           ]
         }
       },
-      pillars: {
+      phone: {
+        pos: {
+          a: {
+            head: 'POS · Camera Scan', badge: 'IndexedDB Offline', tone: 'emerald',
+            rows: [
+              { k: 'Harar Coffee 500g × 1', v: '420.00 ETB' },
+              { k: 'Stock Deducted Locally', v: '24 -> 23 pcs' },
+              { k: 'Tender Selected', v: 'Cash / ETB' },
+            ],
+            totalLbl: 'Cart Subtotal', totalVal: '420.00 ETB', btn: '+ Scan Teff Flour 5kg (680 ETB)',
+          },
+          b: {
+            head: 'POS · Split Tender Queued', badge: 'Queued · 0ms', tone: 'emerald',
+            rows: [
+              { k: 'Harar Coffee + Teff Flour 5kg', v: '1,100.00 ETB' },
+              { k: 'Cash 500 + Telebirr 600', v: 'Split Match' },
+              { k: 'Idempotency Key Saved', v: 'dc-9f31…' },
+            ],
+            totalLbl: 'Offline Queue Total', totalVal: '1,100.00 ETB', btn: 'Reset Sample Cart',
+          }
+        },
         verify: {
-          tag: 'PILLAR 01 · PAYMENT GUARD',
-          title: 'Anti-Fake Telebirr & CBE Verification',
-          desc: 'Screenshots alone never mark an invoice paid. Daily Close parses official 127 Telebirr & CBE SMS alerts or QR receipt IDs, detects duplicate transaction references immediately, and matches exact ETB santim amounts.',
-          rows: [
-            { label: 'Telebirr Ref TB94X21K · 127 SMS Match', badge: 'L2 Verified', tone: 'ok' },
-            { label: 'Reused Screenshot · Duplicate Ref Blocked', badge: 'Blocked', tone: 'warn' },
-            { label: 'CBE Transfer Pending Statement Check', badge: 'Unverified', tone: 'info' },
-          ],
-        },
-        offline: {
-          tag: 'PILLAR 02 · OFFLINE POS',
-          title: '100% Offline-First Android POS & Camera Scanner',
-          desc: 'Keep selling even when Ethio Telecom data drops or power goes out. Every barcode scan, split tender, and stock deduction saves locally in IndexedDB with a unique idempotency key and syncs cleanly once signal returns.',
-          rows: [
-            { label: 'Android Camera Barcode Lookup (Local DB)', badge: '0ms Offline', tone: 'ok' },
-            { label: 'Split Tender: Cash + Telebirr + Credit', badge: 'Queued', tone: 'info' },
-            { label: 'Auto-Sync Retry on Reconnect', badge: 'No Duplicates', tone: 'ok' },
-          ],
-        },
-        credit: {
-          tag: 'PILLAR 03 · DEFTER LEDGER',
-          title: 'Smart Customer Credit (Defter) & WhatsApp Receipts',
-          desc: 'Replace torn paper notebooks with enforceable ETB credit limits per buyer. Share instant Amharic/English balance receipts on WhatsApp plus tamper-resistant confirmation links.',
-          rows: [
-            { label: 'Kebede Mini Market · Limit 150,000 ETB', badge: '126,400 Used', tone: 'info' },
-            { label: 'Over-Limit Sale Requires Owner Approval', badge: 'Protected', tone: 'ok' },
-            { label: 'WhatsApp Bilingual Balance Slip', badge: '1-Tap Share', tone: 'ok' },
-          ],
+          a: {
+            head: '127 Telebirr Guard', badge: '409 Blocked', tone: 'danger',
+            rows: [
+              { k: 'Customer Screenshot Ref TB94X21K', v: '850.00 ETB', blocked: true },
+              { k: 'Reason: Reused Yesterday at 17:12', v: 'Blocked', blocked: true },
+              { k: 'Ledger Impact', v: '0.00 ETB Paid' },
+            ],
+            totalLbl: 'Fake Slip Stopped', totalVal: '409 Blocked', btn: 'Test Genuine 127 SMS Match',
+          },
+          b: {
+            head: '127 Telebirr Guard', badge: 'L2 Verified', tone: 'emerald',
+            rows: [
+              { k: '127 SMS · Ref BKL78945612', v: '1,250.00 ETB' },
+              { k: 'Payer: Abebe B. · Exact Santim', v: 'Auto-Matched' },
+              { k: 'Duplicate Check Passed', v: 'First Use' },
+            ],
+            totalLbl: 'Verified Transfer', totalVal: '1,250.00 ETB', btn: 'Simulate Duplicate Screenshot',
+          }
         },
         close: {
-          tag: 'PILLAR 04 · DAILY CLOSE',
-          title: 'End-of-Day Daily Close & Profit Briefing',
-          desc: 'Compare physical cash in the drawer against Sales + Repayments − Expenses = Expected Cash. Track real gross margin and urgent low-stock reorder alerts before locking the day.',
-          rows: [
-            { label: 'Sales + Repayments − Expenses = Expected Cash', badge: '14,250 ETB', tone: 'ok' },
-            { label: 'Realized Gross Margin Today', badge: '28.1% Profit', tone: 'ok' },
-            { label: 'Fast-Moving SKU Low Stock Alert', badge: 'Restock Now', tone: 'warn' },
-          ],
-        },
-      },
+          a: {
+            head: 'Evening Cash Drawer', badge: '100% Verified', tone: 'emerald',
+            rows: [
+              { k: 'Cash Sales + Credit Repaid', v: '+ 15,600.00 ETB' },
+              { k: 'Recorded Shop Expenses', v: '− 1,350.00 ETB' },
+              { k: '127/CBE Verified Digital', v: '8,450.00 ETB' },
+            ],
+            totalLbl: 'Expected Drawer Cash', totalVal: '14,250.00 ETB', btn: 'Inspect Variance Check (0.00 Variance)',
+          },
+          b: {
+            head: 'Evening Cash Drawer', badge: 'Day Locked', tone: 'emerald',
+            rows: [
+              { k: 'Counted Physical Drawer', v: '14,250.00 ETB' },
+              { k: 'Variance vs Ledger', v: '0.00 ETB (Exact)' },
+              { k: 'Realized Gross Margin Today', v: '28.1% Profit' },
+            ],
+            totalLbl: 'Closed Shift Total', totalVal: '14,250.00 ETB', btn: 'Back to Drawer Preview',
+          }
+        }
+      }
     },
     am: {
       pageTitle: 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ — የውሸት ስክሪንሾት፣ የጠፋ ጥሬ ገንዘብ እና ያልተመዘገበ ብድር ያስቁሙ',
       skip: 'ወደ ዋናው ይዘት ይለፉ',
-      brandTag: 'የሱቅ ቁጥጥር · ኢትዮጵያ',
+      brandTag: 'ብራና ቴክኖሎጂ · ኢትዮጵያ',
+      navFeatures: 'አገልግሎቶች',
+      navCalc: 'የኪሳራ ስሌት',
+      navPricing: 'ዋጋዎች',
+      navFaq: 'ጥያቄዎች',
       navOpenApp: 'መተግበሪያውን ክፈት',
-      heroBadge: 'ያለ ኢንተርኔት የሚሰራ የአንድሮይድ POS እና ደፍተር · ኢትዮጵያ',
+      heroBadge: 'አዲስ አበባ ውስጥ የተገነባ · ያለ ኢንተርኔት የሚሰራ POS እና ደፍተር',
       heroHeadline: 'የውሸት ስክሪንሾት፣ የጠፋ ጥሬ ገንዘብ እና ያልተመዘገበ ብድር ያስቁሙ።',
-      heroSub:
-        'ለኢትዮጵያ የችርቻሮ እና የጅምላ ሱቅ ባለቤቶች የተዘጋጀ። የሽያጭ መዝገብ (POS)፣ የቴሌብር እና የሲቢኢ ክፍያ ማረጋገጫ፣ የደንበኞች ብድር (ደፍተር)፣ የእቃ ክምችት እና የዕለት ገንዘብ መዝጊያን በአንድ ያለ ኢንተርኔት በሚሰራ የአንድሮይድ መተግበሪያ ይቆጣጠሩ።',
-      ctaOpenApp: 'መተግበሪያውን ክፈት',
+      heroSub: 'የPOS ሽያጭ፣ የ127 ቴሌብር እና ሲቢኢ SMS ማረጋገጫ፣ የደንበኞች ብድር (ደፍተር) እና የምሽት ጥሬ ገንዘብ መዝጊያን በአንድ ፈጣን የአንድሮይድ መተግበሪያ ይቆጣጠሩ።',
       ctaHeroPrimary: 'በነጻ ይጀምሩ — ዳውንሎድ አያስፈልግም',
       ctaCreateShop: 'አዲስ ሱቅ ይክፈቱ',
       ctaWhatsappHero: 'በዋትስአፕ ይጠይቁ',
       ctaWhatsapp: 'በዋትስአፕ ይጠይቁ',
-      whatsappMessage:
-        'ሰላም Daily Close / Hello Daily Close — ለሱቄ ነፃ የሙከራ ማሳያ (Demo) በዋትስአፕ ማግኘት እፈልጋለሁ።',
-      heroProof: 'በ3G ከ1 ሰከንድ ባነሰ ይከፍታል · የPlay Store ዳውንሎድ አያስፈልግም · መብራትና ኔትወርክ ሲቋረጥ ይሰራል',
-      previewStatus: 'የምሽት ሳጥን ዝግጁ ነው · 100% የተረጋገጠ',
-      formulaLabel: 'የሚጠበቅ ጥሬ ገንዘብ',
+      whatsappMessage: 'ሰላም Daily Close / Hello Daily Close — ለሱቄ ነፃ የሙከራ ማሳያ (Demo) በዋትስአፕ ማግኘት እፈልጋለሁ።',
+      heroProof: 'በ3G ከ1 ሰከንድ ባነሰ ይከፍታል · በChrome ይጫናል · መብራትና ኔትወርክ ሲቋረጥ ይሰራል',
+      phoneNet: 'ያለ ኢንተርኔት',
+      tabPos: 'ሽያጭ POS',
+      tabVerify: '127 ማረጋገጫ',
+      tabClose: 'የዕለት መዝጊያ',
+      pillarsEyebrow: 'ለሱቅ ስጋቶች ትክክለኛ መፍትሄ',
+      pillarsTitle: 'Daily Close ሱቅዎን እንዴት ይጠብቃል',
+      pillarsSub: 'ለኢትዮጵያ ችርቻሮ፣ ሚኒማርኬት እና ጅምላ ሱቆች የተዘጋጁ 4 ዋና የቁጥጥር መሳሪያዎች።',
+      p1Title: 'የውሸት ቴሌብር እና ሲቢኢ ስክሪንሾት መከላከያ',
+      p1Body: 'የQR ደረሰኝ ፍተሻ እና የ127/CBE SMS ማመሳከሪያ፤ የተደገመ ወይም የውሸት ስክሪንሾትን ወዲያውኑ ያግዳል።',
+      b1Ok: 'L2 ተረጋግጧል',
+      b1Block: '409 ታግዷል',
+      p2Title: '100% ያለ ኢንተርኔት የሚሰራ የአንድሮይድ POS እና ካሜራ ስካነር',
+      p2Body: 'ኢንተርኔትና መብራት ሲቋረጥ ያለማቋረጥ ይሰራል፤ መስመር ሲመለስ ሳይደጋገም በራሱ ይመሳሰላል።',
+      b2Label1: 'በካሜራ የባርኮድ ፍለጋ',
+      b2Label2: 'ሳይደጋገም መላክ (Outbox)',
+      b2Badge: '0 ድግግሞሽ',
+      p3Title: 'ብልህ የደንበኞች ብድር (ደፍተር) እና የዋትስአፕ ደረሰኝ',
+      p3Body: 'ለእያንዳንዱ ደንበኛ የብር የብድር ገደብ እና ፈጣን የአማርኛ/እንግሊዝኛ የቀሪ ሂሳብ ደረሰኝ ይልካል።',
+      b3Label: 'ከበደ ሚኒማርኬት',
+      b3Link: 'በHMAC የተፈረመ አገናኝ',
+      p4Title: 'የዕለት መዝጊያ እና የትርፍ ማጠቃለያ',
+      p4Body: 'የጥሬ ገንዘብ ሳጥን ሂሳብ (ሽያጭ + የተመለሰ ብድር − ወጪ = የሚጠበቅ ጥሬ ገንዘብ)፣ የቀን ትርፍ እና የእቃ መሙያ ጥቆማ።',
+      b4Label2: 'የቀን ትርፍ ህዳግ እና የእቃ ጥቆማ',
       formulaEq: 'ሽያጭ (12,400) + የተመለሰ ብድር (3,200) − ወጪ (1,350)',
-      check1: 'የቴሌብር 127 እና ሲቢኢ SMS ተመሳክሯል · 0 የውሸት ደረሰኝ',
-      check2: 'ከመስመር ውጭ POS ተቀምጧል · ምንም ሽያጭ አይጠፋም',
-      check3: 'የብድር ገደብ ተከብሯል · የአማርኛ/እንግሊዝኛ ዋትስአፕ ደረሰኝ',
       calcEyebrow: 'የወርሃዊ ኪሳራ ስሌት',
       calcTitle: 'በየወሩ ምን ያህል ጥሬ ገንዘብ እና የደፍተር ብድር እየጠፋ ነው?',
       calcSub: 'የሱቅዎን የዕለት ሽያጭ እና የብድር መጠን ያስተካክሉ፤ ያልተረጋገጠ ዝውውር እና የጠፋ ደፍተር ኪሳራን ይመልከቱ።',
@@ -213,17 +153,6 @@
       calcResultLbl: 'በየወሩ ሊጠፋ የሚችል ግምት',
       calcBreakdownPrefix: 'ያልተረጋገጠ ዝውውር + የተረሳ ደፍተር (26 የሥራ ቀን)',
       calcCta: 'በነጻ ይጀምሩ — ገንዘብዎን ይጠብቁ',
-      pillarsEyebrow: 'ለሱቅ ስጋቶች ትክክለኛ መፍትሄ',
-      pillarsTitle: 'Daily Close ሱቅዎን እንዴት ይጠብቃል',
-      pillarsSub: 'እያንዳንዱ ብር፣ ዝውውር፣ ከመስመር ውጭ ሽያጭ እና የብድር ሂሳብ እንዴት እንደሚረጋገጥ ለማየት ከታች ይንኩ።',
-      p1Title: 'የውሸት ቴሌብር እና ሲቢኢ ስክሪንሾት መከላከያ',
-      p1Body: 'የQR ደረሰኝ ፍተሻ እና የ127/CBE SMS ማመሳከሪያ፤ የተደገመ ወይም የውሸት ስክሪንሾትን ወዲያውኑ ያግዳል።',
-      p2Title: '100% ያለ ኢንተርኔት የሚሰራ የአንድሮይድ POS እና ካሜራ ስካነር',
-      p2Body: 'ኢንተርኔትና መብራት ሲቋረጥ ያለማቋረጥ ይሰራል፤ መስመር ሲመለስ ሳይደጋገም በራሱ ይመሳሰላል።',
-      p3Title: 'ብልህ የደንበኞች ብድር (ደፍተር) እና የዋትስአፕ ደረሰኝ',
-      p3Body: 'ለእያንዳንዱ ደንበኛ የብር የብድር ገደብ እና ፈጣን የአማርኛ/እንግሊዝኛ የቀሪ ሂሳብ ደረሰኝ ይልካል።',
-      p4Title: 'የዕለት መዝጊያ እና የትርፍ ማጠቃለያ',
-      p4Body: 'የጥሬ ገንዘብ ሳጥን ሂሳብ (ሽያጭ + የተመለሰ ብድር − ወጪ = የሚጠበቅ ጥሬ ገንዘብ)፣ የቀን ትርፍ እና የእቃ መሙያ ጥቆማ።',
       stepsEyebrow: 'ውስብስብ ዝግጅት የሌለው',
       stepsTitle: 'በ5 ደቂቃ ውስጥ ይጀምሩ',
       s1Title: 'በአንድሮይድ Chrome ከፍተው Install App ይንኩ',
@@ -232,21 +161,6 @@
       s2Body: 'ያሉዎትን እቃዎች በስልክ ካሜራ በቀላሉ ይመዝግቡ እና ለደንበኞች የብር የብድር ገደብ ይስጡ።',
       s3Title: 'ምሽት ላይ ሳጥንዎን በእርግጠኝነት ይዝጉ',
       s3Body: 'የሚጠበቅ ጥሬ ገንዘብ፣ የቴሌብር/ሲቢኢ ዝውውሮች እና የዕለቱን ትርፍ እና የእቃ እጥረት በየምሽቱ ይዝጉ።',
-      footerCompanyHeading: 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ',
-      footerSme: 'አዲስ አበባ ውስጥ ለኢትዮጵያ የችርቻሮ እና የጅምላ ንግዶች (መርካቶ፣ ፒያሳ፣ ቦሌ እና ክልሎች) የተዘጋጀ።',
-      footerCopyright: '© 2026 ብራና ቴክኖሎጂ (Brana Technology)። መብቱ በህግ የተጠበቀ ነው።',
-      footerComplianceTitle: 'ህጋዊ ተገዢነት እና የመረጃ ጥበቃ',
-      footerDataLaw:
-        'ብራና ቴክኖሎጂ (Brana Technology) በኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 መሠረት የመረጃ አቀናባሪ (Data Processor) ሆኖ ይሠራል — ግልጽ የነጋዴ ፍቃድ፣ የተለየ የሱቅ መረጃ ጥበቃ እና በሀገር ውስጥ ሰርቨር ማስተናገድ።',
-      footerMor:
-        'የገቢዎች ሚኒስቴር (MOR) ግልጽነት፡ በDaily Close የሚዘጋጁ ደረሰኞች የውስጥ የሽያጭ መመዝገቢያ ናቸው — የግብር (MOR) ፊስካል ደረሰኝ አይደሉም።',
-      footerContactTitle: 'የአዲስ አበባ ድጋፍ እና አድራሻ',
-      footerPhoneLabel: 'ዋትስአፕ / ኢትዮ ቴሌኮም:',
-      footerTelegramLabel: 'የቴሌግራም ድጋፍ:',
-      footerTelegramCta: 'በቴሌግራም ያግኙን',
-      footerPhoneSecondaryLabel: 'ሳፋሪኮም ኢትዮጵያ:',
-      footerEmailLabel: 'የድጋፍ ኢሜይል:',
-      footerAddress: 'አዲስ አበባ፣ ኢትዮጵያ · ሰኞ–ቅዳሜ 08:30–18:30 EAT',
       pricingEyebrow: 'ግልጽ የብር እቅዶች',
       pricingBadge: 'በአዲስ አበባ የመጀመሪያ 10 የሙከራ ሱቆችን በማስገባት ላይ',
       pricingTitle: 'ለኢትዮጵያ ሱቆች የተዘጋጀ ዋጋ',
@@ -281,6 +195,19 @@
       faqA3: 'ባለቤቱ ፈቃዶችን ይቆጣጠራል፦ ካሸሮች የግዢ ዋጋ (Cost) ሳያዩ፣ ዋጋ ሳይቀይሩ ወይም ደረሰኝ ሳይሰርዙ POS ሽያጭ እና ክፍያ ብቻ በፍጥነት ይመዘግባሉ።',
       faqQ4: 'Daily Close የገቢዎች ሚኒስቴር (MOR) ፊስካል ማሽንን ይተካል?',
       faqA4: 'አይተካም። Daily Close ለዕለታዊ የሳጥን ሂሳብ፣ ክምችት እና ደፍተር የሚያገለግል የውስጥ (Non-Fiscal) ደረሰኝ ሲሆን ከህጋዊ የMOR ካሽ ሬጂስተር ጋር ጎን ለጎን ይሠራል።',
+      footerCompanyHeading: 'ዴይሊ ክሎዝ በብራና ቴክኖሎጂ (Brana Technology) — አዲስ አበባ፣ ኢትዮጵያ',
+      footerSme: 'አዲስ አበባ ውስጥ ለኢትዮጵያ የችርቻሮ እና የጅምላ ንግዶች (መርካቶ፣ ፒያሳ፣ ቦሌ እና ክልሎች) የተዘጋጀ።',
+      footerCopyright: '© 2026 ብራና ቴክኖሎጂ (Brana Technology)። መብቱ በህግ የተጠበቀ ነው።',
+      footerComplianceTitle: 'ህጋዊ ተገዢነት እና የመረጃ ጥበቃ',
+      footerDataLaw: 'ብራና ቴክኖሎጂ (Brana Technology) በኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 መሠረት የመረጃ አቀናባሪ (Data Processor) ሆኖ ይሠራል — ግልጽ የነጋዴ ፍቃድ፣ የተለየ የሱቅ መረጃ ጥበቃ እና በሀገር ውስጥ ሰርቨር ማስተናገድ።',
+      footerMor: 'የገቢዎች ሚኒስቴር (MOR) ግልጽነት፡ በDaily Close የሚዘጋጁ ደረሰኞች የውስጥ የሽያጭ መመዝገቢያ ናቸው — የግብር (MOR) ፊስካል ደረሰኝ አይደሉም።',
+      footerContactTitle: 'የአዲስ አበባ ድጋፍ እና አድራሻ',
+      footerPhoneLabel: 'ዋትስአፕ / ኢትዮ ቴሌኮም:',
+      footerTelegramLabel: 'የቴሌግራም ድጋፍ:',
+      footerTelegramCta: 'በቴሌግራም ያግኙን',
+      footerPhoneSecondaryLabel: 'ሳፋሪኮም ኢትዮጵያ:',
+      footerEmailLabel: 'የድጋፍ ኢሜይል:',
+      footerAddress: 'አዲስ አበባ፣ ኢትዮጵያ · ሰኞ–ቅዳሜ 08:30–18:30 EAT',
       termsLink: 'የአገልግሎት ውል (Terms)',
       privacyLink: 'የግላዊነት ፖሊሲ (አዋጅ 1321/2024)',
       legal: {
@@ -288,7 +215,7 @@
           title: 'የአገልግሎት ውል — Daily Close በብራና ቴክኖሎጂ',
           sections: [
             { h: '1. የውስጥ የሽያጭ መመዝገቢያ (Non-Fiscal)', p: 'Daily Close ለሱቅ ቁጥጥር የሚያገለግል POS፣ ክምችት፣ ደፍተር እና የሳጥን መዝጊያ ነው። የሚዘጋጁት ደረሰኞች የገቢዎች ሚኒስቴር (MOR) ፊስካል የግብር ደረሰኝ አይደሉም።' },
-            { h: '2. የባለቤት ቁጥጥር እና የRBAC ደህንነት', p: 'የሱቅ ባለቤቶች የሰራተኞችን ሚና (Owner, Manager, Cashier, Storekeeper) ይመድባሉ እንዲሁም የመግቢያ ሚስጥር ቃላቸውን ይጠብቃሉ።' },
+            { h: '2. የባለቤት ቁጥጥር እና RBAC', p: 'የሱቅ ባለቤቶች የሰራተኞችን ሚና (Owner, Manager, Cashier, Storekeeper) ይመድባሉ እንዲሁም የመግቢያ ሚስጥር ቃላቸውን ይጠብቃሉ።' },
             { h: '3. ከመስመር ውጭ መመሳሰል', p: 'ያለ ኢንተርኔት የተመዘገቡ ሽያጮች በidempotency ቁልፍ ተቀምጠው ኔትወርክ ሲመለስ ሳይደጋገሙ ይላካሉ።' }
           ]
         },
@@ -296,60 +223,138 @@
           title: 'የግላዊነት ፖሊሲ (አዋጅ ቁጥር 1321/2024)',
           sections: [
             { h: '1. ህጋዊ መሠረት እና ሚና', p: 'በኢትዮጵያ የግል መረጃ ጥበቃ አዋጅ ቁጥር 1321/2024 መሠረት ነጋዴው የመረጃ ተቆጣጣሪ ሲሆን ብራና ቴክኖሎጂ በግልጽ ፍቃድ የሱቅ መረጃን ያቀናብራል።' },
-            { h: '2. የተለየ የሱቅ መረጃ ጥበቃ', p: 'እያንዳንዱ ሱቅ በPostgreSQL Row-Level Security (RLS)፣ Argon2id ምስጠራ፣ TLS እና በHMAC የተፈረመ የደንበኛ አገናኝ ይጠበቃል።' },
-            { h: '3. የነጋዴዎች መብት', p: 'ብራና ቴክኖሎጂ የሱቅ መረጃን አይሸጥም። መረጃ ለማየት፣ ለማስተካከል ወይም ለመሰረዝ በnohabig3@gmail.com ይጠይቁ።' }
+            { h: '2. የተለየ የሱቅ መረጃ ጥበቃ', p: 'እያንዳንዱ ሱቅ በPostgreSQL RLS፣ Argon2id፣ TLS እና በHMAC የተፈረመ የደንበኛ አገናኝ ይጠበቃል።' },
+            { h: '3. የነጋዴዎች መብት', p: 'ብራና ቴክኖሎጂ መረጃ አይሸጥም። ለመጠየቅ ወይም ለመሰረዝ nohabig3@gmail.com ይጻፉ።' }
           ]
         }
       },
-      pillars: {
+      phone: {
+        pos: {
+          a: {
+            head: 'POS · በካሜራ መቃኘት', badge: 'ከመስመር ውጭ ዝግጁ', tone: 'emerald',
+            rows: [
+              { k: 'የሐረር ቡና 500ግ × 1', v: '420.00 ብር' },
+              { k: 'ክምችት ከስልክ ተቀንሷል', v: '24 -> 23 ፍሬ' },
+              { k: 'የክፍያ ዘዴ', v: 'ጥሬ ገንዘብ' },
+            ],
+            totalLbl: 'የሽያጭ ድምር', totalVal: '420.00 ብር', btn: '+ ጤፍ ዱቄት 5ኪግ ጨምር (680 ብር)',
+          },
+          b: {
+            head: 'POS · የተከፋፈለ ክፍያ', badge: 'ተራ ላይ · 0ms', tone: 'emerald',
+            rows: [
+              { k: 'ቡና + ጤፍ ዱቄት 5ኪግ', v: '1,100.00 ብር' },
+              { k: 'ጥሬ 500 + ቴሌብር 600', v: 'ተመጣጥኗል' },
+              { k: 'Idempotency ቁልፍ ተቀምጧል', v: 'dc-9f31…' },
+            ],
+            totalLbl: 'ያለ ኢንተርኔት የተያዘ', totalVal: '1,100.00 ብር', btn: 'ሽያጩን ዳግም አስጀምር',
+          }
+        },
         verify: {
-          tag: 'ምሰሶ 01 · የክፍያ መከላከያ',
-          title: 'የውሸት ቴሌብር እና ሲቢኢ ስክሪንሾት መከላከያ',
-          desc: 'ስክሪንሾት ብቻውን ክፍያ እንደተከፈለ አያስቆጥርም። Daily Close ትክክለኛ የ127 ቴሌብር እና ሲቢኢ SMS ወይም QR መለያ ቁጥሮችን በማንበብ የተደገሙ ፎቶዎችን ወዲያውኑ ያግዳል።',
-          rows: [
-            { label: 'የቴሌብር ቁጥር TB94X21K · በ127 SMS የተረጋገጠ', badge: 'L2 ተረጋግጧል', tone: 'ok' },
-            { label: 'የተደገመ ስክሪንሾት · ተመሳሳይ ቁጥር ተከልክሏል', badge: 'ታግዷል', tone: 'warn' },
-            { label: 'የሲቢኢ ዝውውር የመግለጫ ማረጋገጫ በመጠባበቅ ላይ', badge: 'ያልተረጋገጠ', tone: 'info' },
-          ],
-        },
-        offline: {
-          tag: 'ምሰሶ 02 · ከመስመር ውጭ POS',
-          title: '100% ያለ ኢንተርኔት የሚሰራ የአንድሮይድ POS እና ካሜራ ስካነር',
-          desc: 'የኢትዮ ቴሌኮም ዳታ ቢጠፋም ወይም መብራት ቢቋረጥም ሽያጭ አይቆምም። እያንዳንዱ የባርኮድ ሽያጭ በስልኩ IndexedDB ውስጥ ተቀምጦ ኔትወርክ ሲመለስ በራሱ ይመሳሰላል።',
-          rows: [
-            { label: 'በአንድሮይድ ካሜራ የእቃ ፍለጋ (ከመስመር ውጭ)', badge: '0ms ፈጣን', tone: 'ok' },
-            { label: 'የተከፋፈለ ክፍያ፡ ጥሬ ገንዘብ + ቴሌብር + ብድር', badge: 'ተራ ላይ', tone: 'info' },
-            { label: 'መስመር ሲመለስ ያለ ድግግሞሽ ማመሳሰል', badge: 'አይደጋገምም', tone: 'ok' },
-          ],
-        },
-        credit: {
-          tag: 'ምሰሶ 03 · የደፍተር መዝገብ',
-          title: 'ብልህ የደንበኞች ብድር (ደፍተር) እና የዋትስአፕ ደረሰኝ',
-          desc: 'የተቀደደ የወረቀት ደፍተርን በትክክለኛ የብድር ገደብ ይተኩ። በአማርኛ እና በእንግሊዝኛ የተዘጋጀ የቀሪ ሂሳብ ደረሰኝ እና ማረጋገጫ አገናኝ በአንድ ንካ በዋትስአፕ ይላኩ።',
-          rows: [
-            { label: 'ከበደ ሚኒማርኬት · የብድር ገደብ 150,000 ብር', badge: '126,400 ተይዟል', tone: 'info' },
-            { label: 'ከገደብ በላይ ሽያጭ የባለቤት ፍቃድ ይጠይቃል', badge: 'ተጠብቋል', tone: 'ok' },
-            { label: 'የአማርኛ/እንግሊዝኛ ዋትስአፕ ደረሰኝ', badge: 'በ1 ንካ ላክ', tone: 'ok' },
-          ],
+          a: {
+            head: 'የ127 ቴሌብር መከላከያ', badge: '409 ታግዷል', tone: 'danger',
+            rows: [
+              { k: 'የደንበኛ ስክሪንሾት TB94X21K', v: '850.00 ብር', blocked: true },
+              { k: 'ምክንያት፡ ትላንት 17:12 ተጠቅሟል', v: 'ታግዷል', blocked: true },
+              { k: 'የተመዘገበ ገንዘብ', v: '0.00 ብር' },
+            ],
+            totalLbl: 'የውሸት ስክሪንሾት ቆሟል', totalVal: '409 ታግዷል', btn: 'ትክክለኛ የ127 SMS ሞክር',
+          },
+          b: {
+            head: 'የ127 ቴሌብር መከላከያ', badge: 'L2 ተረጋግጧል', tone: 'emerald',
+            rows: [
+              { k: '127 SMS · Ref BKL78945612', v: '1,250.00 ብር' },
+              { k: 'ከፋይ፡ አበበ በ. · ትክክለኛ መጠን', v: 'ተረጋግጧል' },
+              { k: 'የድግግሞሽ ፍተሻ አልፏል', v: 'አዲስ ዝውውር' },
+            ],
+            totalLbl: 'የተረጋገጠ ዝውውር', totalVal: '1,250.00 ብር', btn: 'የተደገመ ስክሪንሾት ሞክር',
+          }
         },
         close: {
-          tag: 'ምሰሶ 04 · የዕለት መዝጊያ',
-          title: 'የዕለት መዝጊያ እና የትርፍ ማጠቃለያ',
-          desc: 'በሳጥን ውስጥ የተቆጠረውን ገንዘብ ከሽያጭ + የተመለሰ ብድር − ወጪ = የሚጠበቅ ጥሬ ገንዘብ ጋር ያመሳክሩ። የዕለቱን ትርፍ እና የሚያልቁ እቃዎችን ይመልከቱ።',
-          rows: [
-            { label: 'ሽያጭ + የተመለሰ ብድር − ወጪ = የሚጠበቅ ጥሬ ገንዘብ', badge: '14,250 ብር', tone: 'ok' },
-            { label: 'የዛሬው የተጣራ የትርፍ ህዳግ', badge: '28.1% ትርፍ', tone: 'ok' },
-            { label: 'በፍጥነት የሚሸጥ እቃ ክምችት አንሷል', badge: 'አሁን ይዘዙ', tone: 'warn' },
-          ],
-        },
-      },
+          a: {
+            head: 'የምሽት ጥሬ ገንዘብ ሳጥን', badge: '100% የተረጋገጠ', tone: 'emerald',
+            rows: [
+              { k: 'ሽያጭ + የተመለሰ ብድር', v: '+ 15,600.00 ብር' },
+              { k: 'የተመዘገበ የሱቅ ወጪ', v: '− 1,350.00 ብር' },
+              { k: 'የተረጋገጠ ቴሌብር እና ሲቢኢ', v: '8,450.00 ብር' },
+            ],
+            totalLbl: 'የሚጠበቅ ጥሬ ገንዘብ', totalVal: '14,250.00 ብር', btn: 'የተቆጠረ ገንዘብ አመሳክር (0 ልዩነት)',
+          },
+          b: {
+            head: 'የምሽት ጥሬ ገንዘብ ሳጥን', badge: 'ቀኑ ተዘግቷል', tone: 'emerald',
+            rows: [
+              { k: 'በእጅ የተቆጠረ ገንዘብ', v: '14,250.00 ብር' },
+              { k: 'ልዩነት ከመዝገብ ጋር', v: '0.00 ብር (ትክክል)' },
+              { k: 'የዛሬ የተጣራ የትርፍ ህዳግ', v: '28.1% ትርፍ' },
+            ],
+            totalLbl: 'የተዘጋ የቀን ሂሳብ', totalVal: '14,250.00 ብር', btn: 'ወደ ሳጥን ቅድመ እይታ ተመለስ',
+          }
+        }
+      }
     },
   };
 
   var activeLang = 'en';
-  var activePillar = 'verify';
+  var activePhoneTab = 'pos';
+  var phoneState = { pos: 'a', verify: 'a', close: 'a' };
   var activeLegalDoc = null;
   var lastLegalTrigger = null;
+
+  function renderPhonePreview() {
+    var body = document.getElementById('phone-body');
+    if (!body) return;
+    var variant = phoneState[activePhoneTab] || 'a';
+    var scr = COPY[activeLang].phone[activePhoneTab][variant];
+    body.textContent = '';
+
+    var head = document.createElement('div');
+    head.className = 'phone-head-row';
+    var hTitle = document.createElement('strong');
+    hTitle.textContent = scr.head;
+    var badge = document.createElement('span');
+    badge.className = 'tag-pill tag-' + scr.tone;
+    badge.textContent = scr.badge;
+    head.appendChild(hTitle);
+    head.appendChild(badge);
+    body.appendChild(head);
+
+    var rowsWrap = document.createElement('div');
+    rowsWrap.className = 'sim-rows';
+    for (var i = 0; i < scr.rows.length; i += 1) {
+      var r = scr.rows[i];
+      var rowEl = document.createElement('div');
+      rowEl.className = 'sim-row' + (r.blocked ? ' is-blocked' : '');
+      var kEl = document.createElement('span');
+      kEl.textContent = r.k;
+      var vEl = document.createElement('strong');
+      vEl.className = 'num';
+      vEl.textContent = r.v;
+      rowEl.appendChild(kEl);
+      rowEl.appendChild(vEl);
+      rowsWrap.appendChild(rowEl);
+    }
+    body.appendChild(rowsWrap);
+
+    var totalBox = document.createElement('div');
+    totalBox.className = 'phone-total';
+    var tLbl = document.createElement('span');
+    tLbl.textContent = scr.totalLbl;
+    var tVal = document.createElement('strong');
+    tVal.className = 'phone-total-amt';
+    tVal.textContent = scr.totalVal;
+    totalBox.appendChild(tLbl);
+    totalBox.appendChild(tVal);
+    body.appendChild(totalBox);
+
+    var actBtn = document.createElement('button');
+    actBtn.type = 'button';
+    actBtn.className = 'phone-action';
+    actBtn.textContent = scr.btn;
+    actBtn.addEventListener('click', function () {
+      phoneState[activePhoneTab] = phoneState[activePhoneTab] === 'a' ? 'b' : 'a';
+      renderPhonePreview();
+    });
+    body.appendChild(actBtn);
+  }
 
   function renderLegalModal() {
     if (!activeLegalDoc) return;
@@ -387,88 +392,33 @@
     activeLegalDoc = null;
     var modal = document.getElementById('legal-modal');
     if (modal) modal.hidden = true;
-    if (lastLegalTrigger && typeof lastLegalTrigger.focus === 'function') {
-      lastLegalTrigger.focus();
-    }
+    if (lastLegalTrigger && typeof lastLegalTrigger.focus === 'function') lastLegalTrigger.focus();
   }
 
   function buildAppLink(mode) {
     var base = CONFIG.appUrl;
     var normalized = base === '/app' ? '/app/' : base + (base.indexOf('://') !== -1 && base.indexOf('/', 8) === -1 ? '/' : '');
-    if (normalized.slice(-1) !== '/' && normalized.indexOf('?') === -1) {
-      normalized += '/';
-    }
+    if (normalized.slice(-1) !== '/' && normalized.indexOf('?') === -1) normalized += '/';
     return mode === 'register' ? normalized + '?mode=register' : normalized;
-  }
-
-  function renderInspector() {
-    var bundle = COPY[activeLang].pillars[activePillar] || COPY[activeLang].pillars.verify;
-    var tagEl = document.getElementById('inspector-tag');
-    var titleEl = document.getElementById('inspector-title');
-    var descEl = document.getElementById('inspector-desc');
-    var rowsEl = document.getElementById('inspector-rows');
-    if (tagEl) tagEl.textContent = bundle.tag;
-    if (titleEl) titleEl.textContent = bundle.title;
-    if (descEl) descEl.textContent = bundle.desc;
-    if (rowsEl) {
-      rowsEl.textContent = '';
-      for (var i = 0; i < bundle.rows.length; i += 1) {
-        var row = bundle.rows[i];
-        var item = document.createElement('div');
-        item.className = 'inspect-row';
-        var label = document.createElement('strong');
-        label.textContent = row.label;
-        var pill = document.createElement('span');
-        pill.className = 'inspect-pill ' + row.tone;
-        pill.textContent = row.badge;
-        item.appendChild(label);
-        item.appendChild(pill);
-        rowsEl.appendChild(item);
-      }
-    }
   }
 
   function syncLinks(dict) {
     var openUrl = buildAppLink('signin');
     var registerUrl = buildAppLink('register');
-    var waUrl =
-      'https://wa.me/' +
-      encodeURIComponent(CONFIG.whatsappNumber) +
-      '?text=' +
-      encodeURIComponent(dict.whatsappMessage);
+    var waUrl = 'https://wa.me/' + encodeURIComponent(CONFIG.whatsappNumber) + '?text=' + encodeURIComponent(dict.whatsappMessage);
 
-    var openLinks = document.querySelectorAll('[data-cta="open-app"]');
-    for (var i = 0; i < openLinks.length; i += 1) {
-      openLinks[i].setAttribute('href', openUrl);
-    }
-    var regLinks = document.querySelectorAll('[data-cta="create-account"]');
-    for (var j = 0; j < regLinks.length; j += 1) {
-      regLinks[j].setAttribute('href', registerUrl);
-    }
-    var waLinks = document.querySelectorAll('[data-cta="whatsapp-demo"]');
-    for (var k = 0; k < waLinks.length; k += 1) {
-      waLinks[k].setAttribute('href', waUrl);
-    }
+    document.querySelectorAll('[data-cta="open-app"]').forEach(function (el) { el.setAttribute('href', openUrl); });
+    document.querySelectorAll('[data-cta="create-account"]').forEach(function (el) { el.setAttribute('href', registerUrl); });
+    document.querySelectorAll('[data-cta="whatsapp-demo"]').forEach(function (el) { el.setAttribute('href', waUrl); });
 
-    var tgLink = document.getElementById('support-telegram-link');
-    if (tgLink) {
-      tgLink.setAttribute('href', CONFIG.telegramUrl);
-    }
-    var phoneLink = document.getElementById('support-phone-link');
-    if (phoneLink) {
-      phoneLink.textContent = CONFIG.supportPhone;
-      phoneLink.setAttribute('href', 'tel:' + CONFIG.supportPhone.replace(/[^\d+]/g, ''));
-    }
-    var phoneSecondaryLink = document.getElementById('support-phone-secondary-link');
-    if (phoneSecondaryLink) {
-      phoneSecondaryLink.textContent = CONFIG.supportPhoneSecondary;
-      phoneSecondaryLink.setAttribute('href', 'tel:' + CONFIG.supportPhoneSecondary.replace(/[^\d+]/g, ''));
-    }
-    var emailLink = document.getElementById('support-email-link');
-    if (emailLink) {
-      emailLink.textContent = CONFIG.supportEmail;
-      emailLink.setAttribute('href', 'mailto:' + CONFIG.supportEmail);
-    }
+    var tg = document.getElementById('support-telegram-link');
+    if (tg) tg.setAttribute('href', CONFIG.telegramUrl);
+    var ph1 = document.getElementById('support-phone-link');
+    if (ph1) { ph1.textContent = CONFIG.supportPhone; ph1.setAttribute('href', 'tel:' + CONFIG.supportPhone.replace(/[^\d+]/g, '')); }
+    var ph2 = document.getElementById('support-phone-secondary-link');
+    if (ph2) { ph2.textContent = CONFIG.supportPhoneSecondary; ph2.setAttribute('href', 'tel:' + CONFIG.supportPhoneSecondary.replace(/[^\d+]/g, '')); }
+    var em = document.getElementById('support-email-link');
+    if (em) { em.textContent = CONFIG.supportEmail; em.setAttribute('href', 'mailto:' + CONFIG.supportEmail); }
   }
 
   function renderCalculator() {
@@ -483,9 +433,7 @@
     var creditPct = Math.max(0, parseInt(creditInput.value || '25', 10));
     var monthlySales = dailySales * 26;
     var monthlyCredit = Math.round((monthlySales * creditPct) / 100);
-    var transferGap = Math.round(monthlySales * 0.008);
-    var defterGap = Math.round(monthlyCredit * 0.03);
-    var totalLeak = transferGap + defterGap;
+    var totalLeak = Math.round(monthlySales * 0.008) + Math.round(monthlyCredit * 0.03);
 
     var unit = activeLang === 'am' ? ' ብር' : ' ETB';
     var perMo = activeLang === 'am' ? ' ብር / በወር' : ' ETB / mo';
@@ -500,96 +448,70 @@
     document.documentElement.lang = activeLang;
     document.title = dict.pageTitle;
 
-    var nodes = document.querySelectorAll('[data-i18n]');
-    for (var i = 0; i < nodes.length; i += 1) {
-      var key = nodes[i].getAttribute('data-i18n');
-      if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
-        nodes[i].textContent = dict[key];
-      }
-    }
-
-    var buttons = document.querySelectorAll('[data-set-lang]');
-    for (var j = 0; j < buttons.length; j += 1) {
-      var btnLang = buttons[j].getAttribute('data-set-lang');
-      var isCurrent = btnLang === activeLang;
-      buttons[j].classList.toggle('is-active', isCurrent);
-      buttons[j].setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-    }
+    document.querySelectorAll('[data-i18n]').forEach(function (node) {
+      var key = node.getAttribute('data-i18n');
+      if (key && Object.prototype.hasOwnProperty.call(dict, key)) node.textContent = dict[key];
+    });
+    document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+      var isCurrent = btn.getAttribute('data-set-lang') === activeLang;
+      btn.classList.toggle('is-active', isCurrent);
+      btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+    });
 
     syncLinks(dict);
-    renderInspector();
+    renderPhonePreview();
     renderLegalModal();
     renderCalculator();
 
     if (persist) {
-      try {
-        window.localStorage.setItem(STORAGE_KEY, activeLang);
-      } catch (e) {
-        /* ignore storage restrictions */
-      }
+      try { window.localStorage.setItem(STORAGE_KEY, activeLang); } catch (e) { /* ignore */ }
     }
-  }
-
-  function setPillar(pillarId) {
-    if (!Object.prototype.hasOwnProperty.call(COPY.en.pillars, pillarId)) return;
-    activePillar = pillarId;
-    var cards = document.querySelectorAll('[data-pillar]');
-    for (var i = 0; i < cards.length; i += 1) {
-      var isMatch = cards[i].getAttribute('data-pillar') === pillarId;
-      cards[i].classList.toggle('is-active', isMatch);
-      cards[i].setAttribute('aria-selected', isMatch ? 'true' : 'false');
-    }
-    renderInspector();
   }
 
   function detectInitialLang() {
-    var queryLang = '';
     try {
-      queryLang = new URLSearchParams(window.location.search).get('lang') || '';
-    } catch (e) {
-      queryLang = '';
-    }
-    if (queryLang === 'am' || queryLang === 'en') return queryLang;
-    try {
+      var q = new URLSearchParams(window.location.search).get('lang');
+      if (q === 'am' || q === 'en') return q;
       var saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved === 'am' || saved === 'en') return saved;
-    } catch (e) {
-      /* ignore storage restrictions */
-    }
+    } catch (e) { /* ignore */ }
     return 'en';
   }
 
-  var langButtons = document.querySelectorAll('[data-set-lang]');
-  for (var b = 0; b < langButtons.length; b += 1) {
-    langButtons[b].addEventListener('click', function (ev) {
-      var targetLang = ev.currentTarget.getAttribute('data-set-lang');
-      applyLanguage(targetLang, true);
+  document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+    btn.addEventListener('click', function (ev) {
+      applyLanguage(ev.currentTarget.getAttribute('data-set-lang'), true);
     });
-  }
+  });
 
-  var pillarCards = document.querySelectorAll('[data-pillar]');
-  for (var p = 0; p < pillarCards.length; p += 1) {
-    pillarCards[p].addEventListener('click', function (ev) {
-      var pillarId = ev.currentTarget.getAttribute('data-pillar');
-      setPillar(pillarId);
+  document.querySelectorAll('[data-phone-tab]').forEach(function (tab) {
+    tab.addEventListener('click', function (ev) {
+      var next = ev.currentTarget.getAttribute('data-phone-tab');
+      if (!COPY.en.phone[next]) return;
+      activePhoneTab = next;
+      document.querySelectorAll('[data-phone-tab]').forEach(function (el) {
+        var isMatch = el.getAttribute('data-phone-tab') === next;
+        el.classList.toggle('is-active', isMatch);
+        el.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+      });
+      renderPhonePreview();
     });
-  }
+  });
 
   var calcSalesEl = document.getElementById('calc-daily-sales');
   var calcCreditEl = document.getElementById('calc-credit-pct');
   if (calcSalesEl) calcSalesEl.addEventListener('input', renderCalculator);
   if (calcCreditEl) calcCreditEl.addEventListener('input', renderCalculator);
 
-  var legalBtns = document.querySelectorAll('[data-legal-open]');
-  for (var l = 0; l < legalBtns.length; l += 1) {
-    legalBtns[l].addEventListener('click', function (ev) {
+  document.querySelectorAll('[data-legal-open]').forEach(function (btn) {
+    btn.addEventListener('click', function (ev) {
       openLegalModal(ev.currentTarget.getAttribute('data-legal-open'), ev.currentTarget);
     });
-  }
+  });
 
-  var legalCloseBtn = document.getElementById('legal-modal-close');
+  var legalClose = document.getElementById('legal-modal-close');
   var legalBackdrop = document.getElementById('legal-modal');
-  if (legalCloseBtn) legalCloseBtn.addEventListener('click', closeLegalModal);
+  if (legalClose) legalClose.addEventListener('click', closeLegalModal);
   if (legalBackdrop) {
     legalBackdrop.addEventListener('click', function (ev) {
       if (ev.target === legalBackdrop) closeLegalModal();
@@ -597,6 +519,11 @@
   }
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape' && activeLegalDoc) closeLegalModal();
+  });
+
+  document.querySelectorAll('[data-i18n]').forEach(function (node) {
+    var key = node.getAttribute('data-i18n');
+    if (key && !Object.prototype.hasOwnProperty.call(COPY.en, key)) COPY.en[key] = node.textContent;
   });
 
   applyLanguage(detectInitialLang(), false);
