@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm --prefix daily-close-pwa ci --include=dev --no-audit --no-fund || npm --prefix daily-close-pwa install --include=dev --no-audit --no-fund",
   "buildCommand": "node scripts/build_free_static.mjs",
   "outputDirectory": "dist-site",
   "framework": null,

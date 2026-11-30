@@ -40,6 +40,69 @@ function run(cmd, cwd, env = process.env) {
   execSync(cmd, { cwd, env, stdio: 'inherit' });
 }
 
+function checkPwaDepsInSync() {
+  const nodeModulesDir = path.join(PWA_DIR, 'node_modules');
+  const nmLockPath = path.join(nodeModulesDir, '.package-lock.json');
+  const pkgPath = path.join(PWA_DIR, 'package.json');
+  const lockPath = path.join(PWA_DIR, 'package-lock.json');
+
+  if (!fs.existsSync(nodeModulesDir)) return 'node_modules directory is missing';
+  if (!fs.existsSync(nmLockPath)) return 'node_modules/.package-lock.json is missing';
+  if (!fs.existsSync(pkgPath) || !fs.existsSync(lockPath)) return 'package.json or package-lock.json is missing';
+
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf-8'));
+    const nmLock = JSON.parse(fs.readFileSync(nmLockPath, 'utf-8'));
+    const lockPkgs = lock.packages || {};
+    const nmPkgs = nmLock.packages || {};
+
+    const directDeps = {
+      ...(pkg.dependencies || {}),
+      ...(pkg.devDependencies || {}),
+    };
+    for (const name of Object.keys(directDeps)) {
+      const pkgManifest = path.join(nodeModulesDir, ...name.split('/'), 'package.json');
+      if (!fs.existsSync(pkgManifest)) {
+        return `missing direct dependency "${name}"`;
+      }
+      const lockKey = `node_modules/${name}`;
+      if (lockPkgs[lockKey]?.version && nmPkgs[lockKey]?.version !== lockPkgs[lockKey].version) {
+        return `version mismatch for "${name}"`;
+      }
+    }
+
+    for (const [key, meta] of Object.entries(lockPkgs)) {
+      if (!key || meta?.optional) continue;
+      if (nmPkgs[key]?.version !== meta?.version) {
+        return `lockfile out of sync at "${key}"`;
+      }
+    }
+    return null;
+  } catch (err) {
+    return `failed to inspect lockfile sync (${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+function ensurePwaDependencies() {
+  const outOfSyncReason = checkPwaDepsInSync();
+  if (!outOfSyncReason) {
+    console.log('[build_free_static] daily-close-pwa/node_modules is in sync with package-lock.json.');
+    return;
+  }
+  console.log(`[build_free_static] Installing PWA dependencies (${outOfSyncReason})...`);
+  const installEnv = { ...process.env };
+  delete installEnv.NODE_ENV;
+  try {
+    run('npm ci --include=dev --no-audit --no-fund', PWA_DIR, installEnv);
+  } catch (err) {
+    console.warn(
+      `[build_free_static] npm ci failed (${err instanceof Error ? err.message : err}); falling back to npm install...`,
+    );
+    run('npm install --include=dev --no-audit --no-fund', PWA_DIR, installEnv);
+  }
+}
+
 if (!fs.existsSync(LANDING_DIR)) {
   throw new Error(`Missing landing-page directory at ${LANDING_DIR}`);
 }
@@ -54,10 +117,8 @@ fs.mkdirSync(OUT_APP_DIR, { recursive: true });
 // 1. Copy bilingual landing page into `dist-site/` root
 copyDirRecursive(LANDING_DIR, OUT_DIR);
 
-// 2. Install PWA deps if missing (e.g. fresh CI/Vercel/Cloudflare builder)
-if (!fs.existsSync(path.join(PWA_DIR, 'node_modules'))) {
-  run('npm ci', PWA_DIR);
-}
+// 2. Install PWA deps if missing or out of sync with package-lock.json (e.g. stale Vercel cache)
+ensurePwaDependencies();
 
 // 3. Compile PWA TypeScript & Vite bundle mounted at `/app/`
 const useSameOriginProxy =
