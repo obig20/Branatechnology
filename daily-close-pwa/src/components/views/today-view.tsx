@@ -1,12 +1,13 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Boxes, CircleDollarSign, ClipboardList, PackageSearch, ShoppingBag, Wallet } from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Boxes, CircleDollarSign, ClipboardList, PackageSearch, ShoppingBag, Wallet } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Button } from '@/components/ui/button'
 import { EmptyState, ErrorState, LoadingState, PageIntro, Panel, StatusChip } from '@/components/shared'
 import { apiRequest, asArray, asRecord, formatEtb, readNumber, readText } from '@/lib/api'
+import { formatBilingualDate } from '@/calendar'
 import { t, type Language } from '@/lib/i18n'
 
 type DashboardProps = { language: Language; onNavigate: (view: string) => void; globalSearch: string; canVoid: boolean; canManageInventory: boolean }
@@ -92,10 +93,11 @@ export function TodayView({ language, onNavigate, canManageInventory }: Dashboar
   const outstandingCreditEtb = readNumber(dashRec, 'totalOwed') ?? 0
   const overdueTotalEtb = readNumber(dashRec, 'overdueTotal') ?? 0
   const hasEmptyCatalog = canManageInventory && productsQuery.isSuccess && catalogProducts.length === 0
+  const dateBilingual = formatBilingualDate(new Date())
 
   return (
     <div className="view-stack">
-      <PageIntro title={`${t('welcome', language)}.`} description={t('businessOverview', language)} action={<span className="today-note">Today&apos;s numbers update from your shop&apos;s live ledger</span>} />
+      <PageIntro title={`${t('welcome', language)}.`} description={t('businessOverview', language)} action={<span className="today-note">{dateBilingual}</span>} />
       {seedNotice && <div className="inline-alert" role="status">{seedNotice}<button onClick={() => setSeedNotice(null)} aria-label="Dismiss">×</button></div>}
 
       <div className="metrics-grid">
@@ -132,6 +134,7 @@ export function TodayView({ language, onNavigate, canManageInventory }: Dashboar
             {canManageInventory && <button className="quick-action" onClick={() => onNavigate('inventory')}><span className="quick-icon blue"><Boxes /></span><span><strong>Update stock</strong><small>Manage your catalog</small></span><ArrowRight /></button>}
             <button className="quick-action" onClick={() => onNavigate('daily-close')}><span className="quick-icon amber"><ClipboardList /></span><span><strong>Close the day</strong><small>Reconcile your drawer</small></span><ArrowRight /></button>
             <button className="quick-action" onClick={() => onNavigate('payments')}><span className="quick-icon violet"><PackageSearch /></span><span><strong>Verify payment</strong><small>Check 127 / CBE SMS</small></span><ArrowRight /></button>
+            <button className="quick-action" onClick={() => onNavigate('reports')}><span className="quick-icon blue"><BarChart3 /></span><span><strong>{t('reports', language)}</strong><small>Profit, margin &amp; dead stock</small></span><ArrowRight /></button>
           </div>
         </Panel>
       </div>

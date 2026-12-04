@@ -1,7 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownLeft, MessageCircle, Plus, Search, SlidersHorizontal, Wallet } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, MessageCircle, Plus, Search, SlidersHorizontal, Truck, Wallet } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
@@ -14,10 +14,12 @@ import { normalizeEthiopianPhone } from '@/printer'
 import { t, type Language } from '@/lib/i18n'
 
 const customerSchema = z.object({ name: z.string().min(2), phone: z.string().min(6), creditLimit: z.number().positive() })
+const supplierSchema = z.object({ name: z.string().min(2), phone: z.string().optional(), tinNumber: z.string().optional(), leadTimeDays: z.number().int().min(1).max(365), paymentTermsDays: z.number().int().min(0).max(365) })
 const repaymentSchema = z.object({ amount: z.number().positive(), method: z.enum(['cash', 'telebirr', 'cbe_birr']), reference: z.string().optional() })
 const creditLimitSchema = z.object({ creditLimit: z.number().nonnegative() })
 
 type CustomerValues = z.infer<typeof customerSchema>
+type SupplierValues = z.infer<typeof supplierSchema>
 type RepaymentValues = z.infer<typeof repaymentSchema>
 type CreditLimitValues = z.infer<typeof creditLimitSchema>
 type RepaymentReceiptData = { customerName: string; customerPhone?: string; amount: number; method: RepaymentValues['method']; reference: string | null; requestId: string; status: 'confirmed' | 'pending' }
@@ -25,18 +27,24 @@ type RepaymentReceiptData = { customerName: string; customerPhone?: string; amou
 const SAMPLE_SMS_TELEBIRR = 'You have received ETB 1,250.00 from Abebe Bikila (0911223344) on 29/11/2026. Transaction ID: BKL78945612.'
 const SAMPLE_SMS_CBE = 'Dear Customer, Your account 1000123456789 has been Credited with ETB 2,400.00 Ref: FT26333ABCD9.'
 
-export function CreditView({ language, shopName = 'Daily Close', canManageCredit = false }: { language: Language; shopName?: string; canManageCredit?: boolean }) {
+export function CreditView({ language, shopName = 'Daily Close', canManageCredit = false, canSeeSuppliers = false }: {
+  language: Language; shopName?: string; canManageCredit?: boolean; canSeeSuppliers?: boolean
+}) {
   const queryClient = useQueryClient()
   const online = useOnline()
+  const [duesTab, setDuesTab] = useState<'collect' | 'pay'>('collect')
   const [search, setSearch] = useState('')
   const [addOpen, setAddOpen] = useState(false)
+  const [addSupplierOpen, setAddSupplierOpen] = useState(false)
   const [limitCustomer, setLimitCustomer] = useState<Record<string, unknown> | null>(null)
   const [repaymentCustomer, setRepaymentCustomer] = useState<Record<string, unknown> | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [repaymentReceipt, setRepaymentReceipt] = useState<RepaymentReceiptData | null>(null)
 
   const customersQuery = useQuery({ queryKey: ['retailers'], queryFn: () => apiRequest('/api/v1/shops/overdue'), retry: false })
+  const suppliersQuery = useQuery({ queryKey: ['inventory-suppliers'], queryFn: () => apiRequest('/api/v1/inventory/suppliers'), enabled: canSeeSuppliers, retry: false })
   const customers = asArray(customersQuery.data, 'retailers', 'customers', 'items')
+  const suppliers = asArray(suppliersQuery.data, 'suppliers')
 
   const filtered = useMemo(() => customers.filter((item) => {
     const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
@@ -44,14 +52,39 @@ export function CreditView({ language, shopName = 'Daily Close', canManageCredit
     return !term || [readText(row, 'name'), readText(row, 'businessName'), readText(row, 'phone')].some((value) => value?.toLowerCase().includes(term))
   }), [customers, search])
 
+  const filteredSuppliers = useMemo(() => suppliers.filter((item) => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const term = search.trim().toLowerCase()
+    return !term || [readText(row, 'name'), readText(row, 'phone'), readText(row, 'tin_number')].some((value) => value?.toLowerCase().includes(term))
+  }), [suppliers, search])
+
   const invalidateCredit = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['retailers'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-suppliers'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
       queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
       queryClient.invalidateQueries({ queryKey: ['offline-outbox'] }),
     ])
   }
+
+  const addSupplier = useMutation({
+    mutationFn: (values: SupplierValues) => apiRequest('/api/v1/inventory/suppliers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: values.name.trim(),
+        ...(values.phone?.trim() ? { phone: values.phone.trim() } : {}),
+        ...(values.tinNumber?.trim() ? { tin_number: values.tinNumber.trim() } : {}),
+        lead_time_days: values.leadTimeDays,
+        payment_terms_days: values.paymentTermsDays,
+      }),
+    }),
+    onSuccess: async () => {
+      await invalidateCredit()
+      setAddSupplierOpen(false)
+      setNotice('Supplier saved cleanly.')
+    },
+  })
 
   const addCustomer = useMutation({
     mutationFn: (values: CustomerValues) => apiRequest('/api/v1/retailers', {
@@ -144,16 +177,93 @@ export function CreditView({ language, shopName = 'Daily Close', canManageCredit
     return sum + (santim != null ? santim / 100 : readNumber(row, 'owed', 'outstandingBalanceEtb', 'balanceDueEtb', 'balanceDue') ?? 0)
   }, 0)
 
+  const totalPayable = suppliers.reduce<number>((sum, item) => {
+    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const santim = readNumber(row, 'outstanding_payable_santim')
+    return sum + (santim != null ? santim / 100 : readNumber(row, 'outstanding_payable_etb') ?? 0)
+  }, 0)
+
   return (
     <div className="view-stack">
-      <PageIntro title={t('credit', language)} description="Keep retailer balances clear, with repayments tied to the customer ledger." action={<Button onClick={() => setAddOpen(true)}><Plus data-icon="inline-start" />{t('addCustomer', language)}</Button>} />
+      <PageIntro
+        title={t('credit', language)}
+        description="Track customer defter balances (To Collect) and supplier credit payables (To Pay)."
+        action={duesTab === 'pay' && canSeeSuppliers ? (
+          <Button onClick={() => setAddSupplierOpen(true)}><Plus data-icon="inline-start" />{t('addSupplier', language)}</Button>
+        ) : (
+          <Button onClick={() => setAddOpen(true)}><Plus data-icon="inline-start" />{t('addCustomer', language)}</Button>
+        )}
+      />
+
       <div className="credit-summary">
-        <Panel className="credit-total-card"><span className="summary-icon"><Wallet /></span><span><small>Outstanding across customers</small><strong>{formatEtb(totalDue, language)}</strong></span></Panel>
-        <Panel className="credit-summary-note"><strong>Customer balances stay private</strong><p>Shared statements use HMAC-SHA256 signed URLs returned by your backend.</p></Panel>
+        <Panel className="credit-total-card" >
+          <span className="summary-icon"><Wallet /></span>
+          <span>
+            <small>{t('toCollect', language)}</small>
+            <strong>{formatEtb(totalDue, language)}</strong>
+          </span>
+        </Panel>
+        {canSeeSuppliers ? (
+          <Panel className="credit-total-card">
+            <span className="summary-icon"><ArrowUpRight /></span>
+            <span>
+              <small>{t('toPay', language)}</small>
+              <strong>{formatEtb(totalPayable, language)}</strong>
+            </span>
+          </Panel>
+        ) : (
+          <Panel className="credit-summary-note">
+            <strong>Customer balances stay private</strong>
+            <p>Shared statements use HMAC-SHA256 signed URLs returned by your backend.</p>
+          </Panel>
+        )}
       </div>
+
       {notice && <div className="inline-alert" role="status">{notice}<button onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></div>}
-      <div className="inventory-toolbar"><label className="search-control"><Search aria-hidden="true" /><input aria-label="Search customers" placeholder="Search by name or phone" value={search} onChange={(event) => setSearch(event.target.value)} /></label><span className="muted-count">{customers.length} customers</span></div>
-      <Panel className="table-panel">
+
+      <div className="ux-toolbar">
+        {canSeeSuppliers && (
+          <div className="tab-strip" role="tablist" aria-label="Dues view mode">
+            <button type="button" role="tab" aria-selected={duesTab === 'collect'} className={`tab-pill${duesTab === 'collect' ? ' is-active' : ''}`} onClick={() => setDuesTab('collect')}>{t('toCollect', language)} ({customers.length})</button>
+            <button type="button" role="tab" aria-selected={duesTab === 'pay'} className={`tab-pill${duesTab === 'pay' ? ' is-active' : ''}`} onClick={() => setDuesTab('pay')}>{t('toPay', language)} ({suppliers.length})</button>
+          </div>
+        )}
+        <label className="search-control"><Search aria-hidden="true" /><input aria-label="Search dues" placeholder="Search by name or phone" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      </div>
+
+      {duesTab === 'pay' && canSeeSuppliers ? (
+        <Panel className="table-panel">
+          {suppliersQuery.isPending ? <LoadingState label="Loading supplier payables…" /> : suppliersQuery.isError ? <ErrorState error={suppliersQuery.error} onRetry={() => void suppliersQuery.refetch()} /> : filteredSuppliers.length ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead><tr><th>Supplier</th><th>Phone / TIN</th><th>Lead Time</th><th>Terms</th><th className="align-right">To Pay (Payable)</th></tr></thead>
+                <tbody>
+                  {filteredSuppliers.map((item, idx) => {
+                    const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                    const payable = readNumber(row, 'outstanding_payable_etb') ?? ((readNumber(row, 'outstanding_payable_santim') ?? 0) / 100)
+                    return (
+                      <tr key={readText(row, 'id') ?? String(idx)}>
+                        <td><div className="customer-cell"><span className="customer-initial"><Truck /></span><span><strong>{readText(row, 'name') ?? '—'}</strong><small>Supplier</small></span></div></td>
+                        <td>{readText(row, 'phone') ?? '—'}{readText(row, 'tin_number') ? ` · TIN ${readText(row, 'tin_number')}` : ''}</td>
+                        <td>{readNumber(row, 'lead_time_days') ?? 7}d</td>
+                        <td>{readNumber(row, 'payment_terms_days') ?? 0}d net</td>
+                        <td className="align-right table-primary">{formatEtb(payable, language)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              title="No suppliers added yet"
+              description="Add suppliers and select 'On Supplier Credit' when receiving stock in Inventory to track Payables here."
+              action={<Button variant="outline" onClick={() => setAddSupplierOpen(true)}>{t('addSupplier', language)}</Button>}
+            />
+          )}
+        </Panel>
+      ) : (
+        <Panel className="table-panel">
         {filtered.length ? (
           <div className="table-wrap">
             <table className="data-table">
@@ -204,8 +314,10 @@ export function CreditView({ language, shopName = 'Daily Close', canManageCredit
             </table>
           </div>
         ) : customers.length ? <EmptyState title={t('noResults', language)} /> : <EmptyState title={t('emptyCustomers', language)} description={t('noCreditHistory', language)} action={<Button variant="outline" onClick={() => setAddOpen(true)}>{t('addCustomer', language)}</Button>} />}
-      </Panel>
+        </Panel>
+      )}
       {addOpen && <CustomerModal language={language} isSaving={addCustomer.isPending} error={addCustomer.error} onClose={() => setAddOpen(false)} onSave={(values) => addCustomer.mutate(values)} />}
+      {addSupplierOpen && <SupplierModal language={language} isSaving={addSupplier.isPending} error={addSupplier.error} onClose={() => setAddSupplierOpen(false)} onSave={(values) => addSupplier.mutate(values)} />}
       {limitCustomer && <CreditLimitModal customer={limitCustomer} language={language} isSaving={updateLimit.isPending} error={updateLimit.error} onClose={() => setLimitCustomer(null)} onSave={(creditLimitEtb) => { const customerId = readText(limitCustomer, 'id', 'retailerId'); if (customerId) updateLimit.mutate({ customerId, creditLimitEtb }) }} />}
       {repaymentCustomer && (
         <RepaymentModal
@@ -367,6 +479,32 @@ function RepaymentReceiptModal({ receipt, shopName, language, onClose }: { recei
         <Button variant="outline" onClick={() => window.print()}>{t('printReceipt', language)}</Button>
         <Button onClick={() => window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(whatsappText)}`, '_blank', 'noopener,noreferrer')}>{t('whatsappReceipt', language)}</Button>
       </div>
+    </Modal>
+  )
+}
+
+function SupplierModal({ language, isSaving, error, onClose, onSave }: {
+  language: Language; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: SupplierValues) => void
+}) {
+  const form = useForm<SupplierValues>({
+    resolver: zodResolver(supplierSchema),
+    defaultValues: { name: '', phone: '', tinNumber: '', leadTimeDays: 7, paymentTermsDays: 0 },
+  })
+  return (
+    <Modal title={t('addSupplier', language)} onClose={onClose}>
+      <form className="form-stack" onSubmit={form.handleSubmit(onSave)}>
+        <label className="form-field"><span>Supplier name</span><input {...form.register('name')} autoFocus />{form.formState.errors.name && <small>Enter the supplier&apos;s name.</small>}</label>
+        <div className="form-row">
+          <label className="form-field"><span>{t('phone', language)} (optional)</span><input {...form.register('phone')} inputMode="tel" /></label>
+          <label className="form-field"><span>TIN number (optional)</span><input {...form.register('tinNumber')} /></label>
+        </div>
+        <div className="form-row">
+          <label className="form-field"><span>Lead time (days)</span><input type="number" min="1" max="365" {...form.register('leadTimeDays', { valueAsNumber: true })} /></label>
+          <label className="form-field"><span>Payment terms (days)</span><input type="number" min="0" max="365" {...form.register('paymentTermsDays', { valueAsNumber: true })} /></label>
+        </div>
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : t('save', language)}</Button></div>
+      </form>
     </Modal>
   )
 }

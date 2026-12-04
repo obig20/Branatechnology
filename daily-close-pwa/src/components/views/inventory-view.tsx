@@ -22,6 +22,8 @@ const productSchema = z.object({
 const receiveSchema = z.object({
   quantity: z.number().int().positive(),
   unitCost: z.number().nonnegative(),
+  supplierId: z.string().optional(),
+  paymentStatus: z.enum(['paid_cash', 'paid_transfer', 'supplier_credit']),
   supplierName: z.string().optional(),
   notes: z.string().optional(),
 })
@@ -39,8 +41,10 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
   const inventory = useQuery({ queryKey: ['inventory-dashboard'], queryFn: () => apiRequest('/api/v1/inventory/dashboard'), retry: false })
   const productsQuery = useQuery({ queryKey: ['inventory-products'], queryFn: () => apiRequest('/api/v1/inventory/products'), retry: false })
   const warehousesQuery = useQuery({ queryKey: ['inventory-warehouses'], queryFn: () => apiRequest('/api/v1/inventory/warehouses'), retry: false })
+  const suppliersQuery = useQuery({ queryKey: ['inventory-suppliers'], queryFn: () => apiRequest('/api/v1/inventory/suppliers'), enabled: canSeeCost, retry: false })
 
   const warehouses = asArray(warehousesQuery.data, 'warehouses')
+  const suppliersList = asArray(suppliersQuery.data, 'suppliers')
   const primaryWarehouse = warehouses.find((entry) => Boolean((entry as Record<string, unknown>)?.is_primary)) ?? warehouses[0]
   const warehouseId = readText((primaryWarehouse && typeof primaryWarehouse === 'object' ? primaryWarehouse : {}) as Record<string, unknown>, 'id', 'warehouse_id', 'warehouseId')
   const products = asArray(productsQuery.data, 'products', 'items')
@@ -80,14 +84,15 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
   })
 
   const receiveStock = useMutation({
-    mutationFn: (values: { productId: string; warehouseId: string | null; quantity: number; unitCost: number; supplierName?: string; notes?: string }) => {
+    mutationFn: (values: { productId: string; warehouseId: string | null; quantity: number; unitCost: number; supplierId?: string; paymentStatus: 'paid_cash' | 'paid_transfer' | 'supplier_credit'; supplierName?: string; notes?: string }) => {
       const noteParts = [values.supplierName?.trim() ? `Supplier: ${values.supplierName.trim()}` : '', values.notes?.trim() ?? ''].filter(Boolean)
       return apiRequest('/api/v1/inventory/receive-batch', {
         method: 'POST',
         body: JSON.stringify({
           idempotencyKey: `recv-${crypto.randomUUID()}`,
           ...(values.warehouseId ? { warehouseId: values.warehouseId } : {}),
-          paymentStatus: 'paid_cash',
+          ...(values.supplierId ? { supplierId: values.supplierId } : {}),
+          paymentStatus: values.paymentStatus,
           ...(noteParts.length ? { notes: noteParts.join(' · ') } : {}),
           items: [{
             productId: values.productId,
@@ -98,7 +103,7 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
       })
     },
     onSuccess: async () => {
-      await invalidateInventory()
+      await Promise.all([invalidateInventory(), queryClient.invalidateQueries({ queryKey: ['inventory-suppliers'] })])
       setReceiveProduct(null)
       setNotice('Stock batch received into warehouse.')
     },
@@ -255,6 +260,7 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
           language={language}
           product={receiveProduct}
           warehouseId={warehouseId}
+          suppliers={suppliersList}
           isSaving={receiveStock.isPending}
           error={receiveStock.error}
           onClose={() => setReceiveProduct(null)}
@@ -290,17 +296,43 @@ function ProductModal({ language, isSaving, error, onClose, onSave }: {
   )
 }
 
-function ReceiveModal({ language, product, warehouseId, isSaving, error, onClose, onSave }: {
-  language: Language; product: Record<string, unknown>; warehouseId: string | null; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: { quantity: number; unitCost: number; supplierName?: string; notes?: string }) => void
+function ReceiveModal({ language, product, warehouseId, suppliers, isSaving, error, onClose, onSave }: {
+  language: Language; product: Record<string, unknown>; warehouseId: string | null; suppliers: unknown[]; isSaving: boolean; error: unknown; onClose: () => void; onSave: (values: { quantity: number; unitCost: number; supplierId?: string; paymentStatus: 'paid_cash' | 'paid_transfer' | 'supplier_credit'; supplierName?: string; notes?: string }) => void
 }) {
   const defaultCost = (readNumber(product, 'cost_price_santim', 'costPriceSantim') ?? 0) / 100
-  const form = useForm<{ quantity: number; unitCost: number; supplierName?: string; notes?: string }>({ resolver: zodResolver(receiveSchema), defaultValues: { quantity: 1, unitCost: defaultCost, supplierName: '', notes: '' } })
+  const form = useForm<{ quantity: number; unitCost: number; supplierId?: string; paymentStatus: 'paid_cash' | 'paid_transfer' | 'supplier_credit'; supplierName?: string; notes?: string }>({
+    resolver: zodResolver(receiveSchema),
+    defaultValues: { quantity: 1, unitCost: defaultCost, supplierId: '', paymentStatus: 'paid_cash', supplierName: '', notes: '' },
+  })
   return (
     <Modal title={`${t('receiveStock', language)} · ${readText(product, 'name', 'productName') ?? 'Product'}`} onClose={onClose}>
       <form className="form-stack" onSubmit={form.handleSubmit(onSave)}>
-        <label className="form-field"><span>Quantity received</span><input type="number" min="1" step="1" {...form.register('quantity', { valueAsNumber: true })} /></label>
-        <label className="form-field"><span>Unit cost (ETB)</span><input type="number" min="0" step="0.01" {...form.register('unitCost', { valueAsNumber: true })} /></label>
-        <label className="form-field"><span>Supplier name (optional)</span><input {...form.register('supplierName')} /></label>
+        <div className="form-row">
+          <label className="form-field"><span>Quantity received</span><input type="number" min="1" step="1" {...form.register('quantity', { valueAsNumber: true })} /></label>
+          <label className="form-field"><span>Unit cost (ETB)</span><input type="number" min="0" step="0.01" {...form.register('unitCost', { valueAsNumber: true })} /></label>
+        </div>
+        <div className="form-row">
+          <label className="form-field">
+            <span>Supplier (optional)</span>
+            <select {...form.register('supplierId')}>
+              <option value="">No supplier selected</option>
+              {suppliers.map((item, idx) => {
+                const s = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                const id = readText(s, 'id') ?? ''
+                return id ? <option key={id || idx} value={id}>{readText(s, 'name') ?? 'Supplier'}</option> : null
+              })}
+            </select>
+          </label>
+          <label className="form-field">
+            <span>Payment status</span>
+            <select {...form.register('paymentStatus')}>
+              <option value="paid_cash">Paid Cash</option>
+              <option value="paid_transfer">Paid Transfer</option>
+              <option value="supplier_credit">On Supplier Credit (To Pay)</option>
+            </select>
+          </label>
+        </div>
+        <label className="form-field"><span>Supplier reference (optional)</span><input {...form.register('supplierName')} /></label>
         <label className="form-field"><span>Notes (optional)</span><textarea rows={2} {...form.register('notes')} /></label>
         {!warehouseId && <p className="form-hint">Using your shop&apos;s primary warehouse on the server.</p>}
         {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}

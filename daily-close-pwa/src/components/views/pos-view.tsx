@@ -21,7 +21,7 @@ const SAMPLE_SMS_SALE_127 = 'Dear Customer, you have received ETB 850.00 from Ti
 const SAMPLE_SMS_SALE_CBE = 'Your account 1000123456789 has been Credited with ETB 2,400.00 Ref: FT26333ABCD9.'
 
 type TenderMethod = (typeof tenderMethods)[number]['id']
-type CatalogProduct = { id: string; name: string; sku: string; barcode: string; category: string; price: number | null; quantity: number | null; source: Record<string, unknown> }
+type CatalogProduct = { id: string; name: string; sku: string; barcode: string; category: string; price: number | null; quantity: number | null; minStock: number; source: Record<string, unknown> }
 type Receipt = { reference: string; total: number; items: Array<{ name: string; quantity: number; price: number }>; status: 'confirmed' | 'pending'; createdAt: Date }
 
 function toProducts(value: unknown): CatalogProduct[] {
@@ -41,6 +41,7 @@ function toProducts(value: unknown): CatalogProduct[] {
       category: readText(row, 'category', 'categoryName') ?? '',
       price: santim != null ? santim / 100 : etb,
       quantity: readNumber(row, 'quantityOnHand', 'total_on_hand', 'quantity', 'onHand', 'stock'),
+      minStock: readNumber(row, 'minStockLevel', 'min_stock_level') ?? 0,
       source: row,
     }]
   })
@@ -56,6 +57,8 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
   const online = useOnline()
   const queryClient = useQueryClient()
   const [localSearch, setLocalSearch] = useState('')
+  const [stockFilter, setStockFilter] = useState<'all' | 'instock' | 'low'>('all')
+  const [quickAddOpen, setQuickAddOpen] = useState(false)
   const [cart, setCart] = useState<Record<string, { product: CatalogProduct; quantity: number }>>({})
   const [method, setMethod] = useState<TenderMethod>('cash')
   const [splitTender, setSplitTender] = useState(false)
@@ -113,6 +116,28 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
     mutationFn: () => apiRequest('/api/v1/pos/sms-sale-preview', { method: 'POST', body: JSON.stringify({ smsText: smsText.trim() }) }),
   })
 
+  const quickCreate = useMutation({
+    mutationFn: (values: { name: string; sku: string; sellingPrice: number; costPrice: number; openingStock: number; barcode?: string }) => apiRequest('/api/v1/inventory/products', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: values.name.trim(),
+        sku: values.sku.trim(),
+        selling_price_santim: Math.round(values.sellingPrice * 100),
+        cost_price_santim: Math.round(values.costPrice * 100),
+        ...(values.barcode?.trim() ? { barcode: values.barcode.trim() } : {}),
+        initial_stock: values.openingStock,
+      }),
+    }),
+    onSuccess: async () => {
+      setQuickAddOpen(false)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-products'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] }),
+      ])
+    },
+  })
+
   const products = useMemo(() => toProducts(catalog.data), [catalog.data])
   const catalogWarehouseId = readText(asRecord(catalog.data), 'warehouseId', 'defaultWarehouseId')
   const warehouses = asArray(warehousesQuery.data, 'warehouses')
@@ -122,8 +147,12 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
   const search = localSearch || globalSearch
   const matchedProducts = useMemo(() => products.filter((product) => {
     const needle = search.trim().toLowerCase()
-    return !needle || [product.name, product.sku, product.barcode, product.category].some((value) => value.toLowerCase().includes(needle))
-  }), [products, search])
+    const matchesText = !needle || [product.name, product.sku, product.barcode, product.category].some((value) => value.toLowerCase().includes(needle))
+    if (!matchesText) return false
+    if (stockFilter === 'instock') return (product.quantity ?? 0) > 0
+    if (stockFilter === 'low') return product.quantity != null && product.quantity <= Math.max(1, product.minStock)
+    return true
+  }), [products, search, stockFilter])
 
   const cartLines = Object.values(cart)
   const total = cartLines.reduce((sum, line) => sum + (line.product.price ?? 0) * line.quantity, 0)
@@ -273,7 +302,15 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
           <div className="pos-search-row">
             <label className="search-control"><Search aria-hidden="true" /><input placeholder={t('searchProducts', language)} aria-label={t('searchProducts', language)} value={localSearch || globalSearch} onChange={(event) => setLocalSearch(event.target.value)} /></label>
             <Button variant="outline" onClick={() => setShowScanner(true)}><Barcode data-icon="inline-start" />{t('scanBarcode', language)}</Button>
+            {canManageInventory && <Button variant="outline" onClick={() => setQuickAddOpen(true)}><Plus data-icon="inline-start" />{t('newItem', language)}</Button>}
           </div>
+          {products.length > 0 && (
+            <div className="tab-strip" style={{ marginBottom: 10 }} role="group" aria-label="Stock filter">
+              <button type="button" className={`tab-pill${stockFilter === 'all' ? ' is-active' : ''}`} onClick={() => setStockFilter('all')}>All ({products.length})</button>
+              <button type="button" className={`tab-pill${stockFilter === 'instock' ? ' is-active' : ''}`} onClick={() => setStockFilter('instock')}>In Stock</button>
+              <button type="button" className={`tab-pill${stockFilter === 'low' ? ' is-active' : ''}`} onClick={() => setStockFilter('low')}>Low Stock</button>
+            </div>
+          )}
           {products.length ? (
             <div className="product-grid">
               {matchedProducts.map((product) => (
@@ -382,8 +419,57 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
         {smsPreview.isSuccess && <div className="sms-preview-result" role="status"><strong>Server preview · not a sale</strong><pre>{JSON.stringify(smsPreview.data, null, 2)}</pre></div>}
       </Panel>
       {showScanner && <ScannerPanel onResult={scanResult} onClose={closeScanner} />}
+      {quickAddOpen && <QuickProductModal language={language} isSaving={quickCreate.isPending} error={quickCreate.error} onClose={() => setQuickAddOpen(false)} onSave={(values) => quickCreate.mutate(values)} />}
       {lastReceipt && <ReceiptModal receipt={lastReceipt} shopName={shopName} language={language} onClose={() => setLastReceipt(null)} />}
     </div>
+  )
+}
+
+function QuickProductModal({ language, isSaving, error, onClose, onSave }: {
+  language: Language
+  isSaving: boolean
+  error: unknown
+  onClose: () => void
+  onSave: (values: { name: string; sku: string; sellingPrice: number; costPrice: number; openingStock: number; barcode?: string }) => void
+}) {
+  const [name, setName] = useState('')
+  const [sku, setSku] = useState(() => `SKU-${Math.floor(1000 + Math.random() * 9000)}`)
+  const [sellingPrice, setSellingPrice] = useState('')
+  const [costPrice, setCostPrice] = useState('0')
+  const [openingStock, setOpeningStock] = useState('10')
+  const [barcode, setBarcode] = useState('')
+  return (
+    <Modal title={t('addProduct', language)} onClose={onClose}>
+      <form
+        className="form-stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const sell = Number(sellingPrice)
+          if (!name.trim() || !sku.trim() || !Number.isFinite(sell) || sell <= 0) return
+          onSave({
+            name,
+            sku,
+            sellingPrice: sell,
+            costPrice: Math.max(0, Number(costPrice) || 0),
+            openingStock: Math.max(0, Math.round(Number(openingStock) || 0)),
+            barcode: barcode.trim() || undefined,
+          })
+        }}
+      >
+        <label className="form-field"><span>{t('product', language)}</span><input required value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
+        <div className="form-row">
+          <label className="form-field"><span>{t('sku', language)}</span><input required value={sku} onChange={(e) => setSku(e.target.value)} /></label>
+          <label className="form-field"><span>{t('barcode', language)}</span><input value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>
+        </div>
+        <div className="form-row">
+          <label className="form-field"><span>{t('price', language)} (ETB)</span><input type="number" min="0.01" step="0.01" required value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} /></label>
+          <label className="form-field"><span>{t('cost', language)} (ETB)</span><input type="number" min="0" step="0.01" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} /></label>
+        </div>
+        <label className="form-field"><span>{t('initialStock', language)}</span><input type="number" min="0" step="1" value={openingStock} onChange={(e) => setOpeningStock(e.target.value)} /></label>
+        {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
+        <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : t('saveProduct', language)}</Button></div>
+      </form>
+    </Modal>
   )
 }
 

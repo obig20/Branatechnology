@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, Bell, Boxes, CalendarDays, Check, ChevronDown, CircleDollarSign, ClipboardCheck, CreditCard,
+  Activity, BarChart3, Bell, Boxes, CalendarDays, Check, ChevronDown, CircleDollarSign, ClipboardCheck, CreditCard,
   FileText, LayoutDashboard, LogOut, Menu, MoreHorizontal, Search, Settings, ShoppingCart, Users, Wallet,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -16,6 +16,7 @@ import { ExpensesView } from '@/components/views/expenses-view'
 import { InventoryView } from '@/components/views/inventory-view'
 import { PaymentsView } from '@/components/views/payments-view'
 import { PosView } from '@/components/views/pos-view'
+import { ReportsView } from '@/components/views/reports-view'
 import { SettingsView } from '@/components/views/settings-view'
 import { TeamView } from '@/components/views/team-view'
 import { TodayView } from '@/components/views/today-view'
@@ -24,7 +25,7 @@ import { getOutbox } from '@/lib/offline/database'
 import { syncOutbox } from '@/lib/offline/sync'
 import { LANGUAGE_KEY, t, type Language } from '@/lib/i18n'
 
-const navigation: Array<{ id: string; key: 'today' | 'pos' | 'inventory' | 'credit' | 'payments' | 'dailyClose' | 'expenses' | 'team' | 'settings'; icon: LucideIcon; section: 'workspace' | 'management' }> = [
+const navigation: Array<{ id: string; key: 'today' | 'pos' | 'inventory' | 'credit' | 'payments' | 'dailyClose' | 'expenses' | 'reports' | 'team' | 'settings'; icon: LucideIcon; section: 'workspace' | 'management' }> = [
   { id: 'today', key: 'today', icon: LayoutDashboard, section: 'workspace' },
   { id: 'pos', key: 'pos', icon: ShoppingCart, section: 'workspace' },
   { id: 'inventory', key: 'inventory', icon: Boxes, section: 'workspace' },
@@ -32,6 +33,7 @@ const navigation: Array<{ id: string; key: 'today' | 'pos' | 'inventory' | 'cred
   { id: 'payments', key: 'payments', icon: CreditCard, section: 'workspace' },
   { id: 'daily-close', key: 'dailyClose', icon: ClipboardCheck, section: 'management' },
   { id: 'expenses', key: 'expenses', icon: FileText, section: 'management' },
+  { id: 'reports', key: 'reports', icon: BarChart3, section: 'management' },
   { id: 'team', key: 'team', icon: Users, section: 'management' },
   { id: 'settings', key: 'settings', icon: Settings, section: 'management' },
 ]
@@ -159,26 +161,28 @@ export function DailyCloseApp() {
   const isOwner = user.role === 'owner' || user.role === 'shop_owner'
   const isManager = user.role === 'manager'
   const isCashier = user.role === 'cashier'
-  const canSeeCosts = isOwner || isManager || user.role === 'storekeeper'
+  const canSeeCosts = isOwner || isManager || user.role === 'storekeeper' || user.role === 'warehouse_manager' || user.role === 'accountant'
+  const canModifyStock = isOwner || isManager || user.role === 'storekeeper' || user.role === 'warehouse_manager'
   const visibleNavigation = navigation.filter((item) => {
     if (item.id === 'team') return isOwner
     if (item.id === 'inventory') return canSeeCosts
     return true
   })
   const visibleView = visibleNavigation.some((item) => item.id === activeView) ? activeView : 'today'
-  const mobileItems = visibleNavigation.filter((item) => ['today', 'pos', 'inventory', 'credit'].includes(item.id)).slice(0, 4)
+  const mobileItems = visibleNavigation.filter((item) => ['today', 'pos', 'credit', 'reports'].includes(item.id)).slice(0, 4)
   const mobileMore = visibleNavigation.filter((item) => !mobileItems.some((mobileItem) => mobileItem.id === item.id))
   const activeItem = navigation.find((item) => item.id === visibleView) ?? navigation[0]
   const outboxError = pendingOperations.find((operation) => operation.status === 'error')?.error
 
   function renderView() {
-    if (visibleView === 'today') return <TodayView language={language} onNavigate={navigate} globalSearch={globalSearch} canVoid={isOwner || isManager} canManageInventory={canSeeCosts} />
-    if (visibleView === 'pos') return <PosView language={language} globalSearch={globalSearch} shopName={user?.shopName ?? ''} canManageInventory={canSeeCosts} onNavigate={navigate} />
+    if (visibleView === 'today') return <TodayView language={language} onNavigate={navigate} globalSearch={globalSearch} canVoid={isOwner || isManager} canManageInventory={canModifyStock} />
+    if (visibleView === 'pos') return <PosView language={language} globalSearch={globalSearch} shopName={user?.shopName ?? ''} canManageInventory={canModifyStock} onNavigate={navigate} />
     if (visibleView === 'inventory') return <InventoryView language={language} canSeeCost={canSeeCosts} />
-    if (visibleView === 'credit') return <CreditView language={language} shopName={user?.shopName ?? ''} canManageCredit={isOwner || isManager} />
+    if (visibleView === 'credit') return <CreditView language={language} shopName={user?.shopName ?? ''} canManageCredit={isOwner || isManager} canSeeSuppliers={canModifyStock} />
     if (visibleView === 'payments') return <PaymentsView language={language} canAudit={isOwner || isManager} />
     if (visibleView === 'daily-close') return <DailyCloseView language={language} />
     if (visibleView === 'expenses') return <ExpensesView language={language} isCashier={isCashier} />
+    if (visibleView === 'reports') return <ReportsView language={language} canSeeCost={canSeeCosts} canAudit={isOwner || isManager} shopName={user?.shopName ?? 'Daily Close'} />
     if (visibleView === 'team') return <TeamView language={language} isOwner={isOwner} />
     if (visibleView === 'settings') return <SettingsView language={language} onLanguageChange={changeLanguage} onSync={() => syncMutation.mutate()} isSyncing={syncMutation.isPending} isOnline={online} />
     return <EmptyState title={t('noData', language)} />

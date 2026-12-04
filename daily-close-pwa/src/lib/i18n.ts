@@ -5,7 +5,9 @@ const translations = {
   en: {
     today: 'Today', pos: 'Point of sale', inventory: 'Inventory', credit: 'Credit ledger',
     dailyClose: 'Daily close', payments: 'Payments', expenses: 'Expenses', team: 'Team & staff',
-    settings: 'Settings', search: 'Search products, customers…', onlineSynced: 'Online & synced',
+    reports: 'Reports', settings: 'Settings', search: 'Search products, customers…', onlineSynced: 'Online & synced',
+    toCollect: 'To Collect (Customers)', toPay: 'To Pay (Suppliers)', addSupplier: 'Add supplier',
+    openingCash: 'Opening cash float', newItem: 'New item',
     offlineMode: 'Offline mode', syncing: 'Syncing', syncError: 'Sync error', retry: 'Retry',
     welcome: 'Good morning', businessOverview: 'Here is your business at a glance.',
     totalSales: 'Total sales', cashCollected: 'Cash collected', digitalPayments: 'Digital payments',
@@ -55,7 +57,9 @@ const translations = {
   am: {
     today: 'ዛሬ', pos: 'የሽያጭ መዝጊያ', inventory: 'እቃ አስተዳደር', credit: 'የዱቤ ደብተር',
     dailyClose: 'የዕለት መዝጊያ', payments: 'ክፍያዎች', expenses: 'ወጪ መዝግብ', team: 'ቡድን እና ሰራተኞች',
-    settings: 'ቅንብሮች', search: 'ምርት፣ ደንበኛ ፈልግ…', onlineSynced: 'መስመር ላይ · ተመሳስሏል',
+    reports: 'ሪፖርቶች', settings: 'ቅንብሮች', search: 'ምርት፣ ደንበኛ ፈልግ…', onlineSynced: 'መስመር ላይ · ተመሳስሏል',
+    toCollect: 'የሚሰበሰብ ዱቤ', toPay: 'ለአቅራቢ የሚከፈል', addSupplier: 'አቅራቢ ጨምር',
+    openingCash: 'የመነሻ ጥሬ ገንዘብ', newItem: 'አዲስ እቃ',
     offlineMode: 'ከመስመር ውጭ', syncing: 'በማመሳሰል ላይ', syncError: 'የማመሳሰል ስህተት', retry: 'እንደገና ሞክር',
     welcome: 'እንደምን አደሩ', businessOverview: 'የዛሬ የንግድዎ አጠቃላይ ሁኔታ።',
     totalSales: 'ጠቅላላ ሽያጭ', cashCollected: 'በጥሬ ገንዘብ የተሰበሰበ', digitalPayments: 'ዲጂታል ክፍያዎች',
