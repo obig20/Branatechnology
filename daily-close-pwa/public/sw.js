@@ -1,4 +1,4 @@
-const CACHE = 'daily-close-shell-v6';
+const CACHE = 'daily-close-shell-v7';
 const scopePath = new URL(self.registration.scope).pathname;
 const basePath = scopePath.endsWith('/') ? scopePath : `${scopePath}/`;
 const SHELL = [basePath, `${basePath}index.html`, `${basePath}manifest.webmanifest`, '/icons/icon.svg'];

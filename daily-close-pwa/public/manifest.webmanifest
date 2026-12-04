@@ -1,14 +1,16 @@
 {
   "id": "/",
-  "name": "Daily Close",
-  "short_name": "Daily Close",
-  "description": "Offline-first POS, inventory, credit ledger & daily close for Ethiopian SMEs.",
+  "name": "Brana DailyClose — Shop & Defter POS",
+  "short_name": "DailyClose",
+  "description": "Offline-first POS, 127 Telebirr & CBE verification, defter credit ledger & daily cash close for Ethiopian SMEs.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait-primary",
-  "background_color": "#f5f7f3",
-  "theme_color": "#0c705b",
+  "background_color": "#f8fafc",
+  "theme_color": "#0b6b57",
+  "categories": ["business", "finance", "productivity"],
   "share_target": {
     "action": "/",
     "method": "GET",
@@ -18,5 +20,56 @@
       "url": "share_url"
     }
   },
-  "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+  "shortcuts": [
+    {
+      "name": "New POS Sale",
+      "short_name": "POS",
+      "url": "/?view=pos",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Credit Defter",
+      "short_name": "Credit",
+      "url": "/?view=credit",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Daily Close",
+      "short_name": "Close",
+      "url": "/?view=daily-close",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }

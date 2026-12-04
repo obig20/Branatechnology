@@ -152,7 +152,42 @@ if (fs.existsSync(manifestPath)) {
       src: typeof ic.src === 'string' && ic.src.startsWith('/icons/') ? `/app${ic.src}` : ic.src,
     }));
   }
+  if (Array.isArray(manifest.shortcuts)) {
+    manifest.shortcuts = manifest.shortcuts.map((sc) => ({
+      ...sc,
+      url: typeof sc.url === 'string' && sc.url.startsWith('/?') ? `/app${sc.url}` : sc.url,
+      icons: Array.isArray(sc.icons)
+        ? sc.icons.map((ic) => ({
+            ...ic,
+            src: typeof ic.src === 'string' && ic.src.startsWith('/icons/') ? `/app${ic.src}` : ic.src,
+          }))
+        : sc.icons,
+    }));
+  }
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
+}
+
+// 4b. Publish Android Digital Asset Links (`/.well-known/assetlinks.json`) for Play Store TWA
+const assetlinksSrc = path.join(ROOT_DIR, 'deploy', 'assetlinks.json');
+if (fs.existsSync(assetlinksSrc)) {
+  const wellKnownDir = path.join(OUT_DIR, '.well-known');
+  fs.mkdirSync(wellKnownDir, { recursive: true });
+  const assetlinks = JSON.parse(fs.readFileSync(assetlinksSrc, 'utf-8'));
+  const rawFingerprints = String(process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '').trim();
+  if (rawFingerprints && Array.isArray(assetlinks) && assetlinks[0]?.target) {
+    const fps = rawFingerprints
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (fps.length > 0) {
+      assetlinks[0].target.sha256_cert_fingerprints = fps;
+    }
+  }
+  fs.writeFileSync(
+    path.join(wellKnownDir, 'assetlinks.json'),
+    JSON.stringify(assetlinks, null, 2) + '\n',
+    'utf-8',
+  );
 }
 
 const appIconsDir = path.join(OUT_APP_DIR, 'icons');
@@ -210,6 +245,10 @@ const cfHeaders = [
   '',
   '/app/index.html',
   '  Cache-Control: no-cache, no-store, must-revalidate',
+  '',
+  '/.well-known/assetlinks.json',
+  '  Content-Type: application/json; charset=utf-8',
+  '  Cache-Control: no-cache, must-revalidate',
   '',
 ].join('\n');
 fs.writeFileSync(path.join(OUT_DIR, '_headers'), cfHeaders, 'utf-8');

@@ -1,0 +1,50 @@
+{
+  "packageId": "com.branatechnology.dailyclose",
+  "host": "branatechnology.vercel.app",
+  "name": "Brana DailyClose — Shop & Defter POS",
+  "launcherName": "DailyClose",
+  "display": "standalone",
+  "themeColor": "#0B6B57",
+  "themeColorDark": "#0F172A",
+  "navigationColor": "#FFFFFF",
+  "navigationColorDark": "#0F172A",
+  "backgroundColor": "#F8FAFC",
+  "enableNotifications": true,
+  "startUrl": "/app/",
+  "iconUrl": "https://branatechnology.vercel.app/app/icons/icon-512.png",
+  "maskableIconUrl": "https://branatechnology.vercel.app/app/icons/icon-maskable-512.png",
+  "shortcuts": [
+    {
+      "name": "New POS Sale",
+      "shortName": "POS",
+      "url": "/app/?view=pos",
+      "chosenIconUrl": "https://branatechnology.vercel.app/app/icons/icon-192.png"
+    },
+    {
+      "name": "Credit Defter",
+      "shortName": "Credit",
+      "url": "/app/?view=credit",
+      "chosenIconUrl": "https://branatechnology.vercel.app/app/icons/icon-192.png"
+    },
+    {
+      "name": "Daily Close",
+      "shortName": "Close",
+      "url": "/app/?view=daily-close",
+      "chosenIconUrl": "https://branatechnology.vercel.app/app/icons/icon-192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://branatechnology.vercel.app/app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "orientation": "portrait-primary",
+  "minSdkVersion": 21,
+  "appVersionCode": 1,
+  "appVersionName": "1.0.0",
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "dailyclose"
+  },
+  "fingerprints": []
+}

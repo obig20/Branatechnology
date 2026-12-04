@@ -1,0 +1,88 @@
+name: Build Android Play Store Bundle (.aab)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Google Play integer versionCode (increment for every upload)"
+        required: true
+        default: "1"
+      version_name:
+        description: "Human-readable versionName"
+        required: true
+        default: "1.0.0"
+
+jobs:
+  build-aab:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daily-close-twa
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Android Command Line Tools & SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Validate Play signing secrets & decode keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD repository secrets. See docs/PLAY_STORE_RELEASE.md."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android.keystore
+          keytool -list -v -keystore android.keystore -alias dailyclose -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            | grep -E "SHA256:" || true
+
+      - name: Patch versionCode & versionName into twa-manifest.json
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("twa-manifest.json", "utf8"));
+            m.appVersionCode = Number(process.env.VERSION_CODE);
+            m.appVersionName = String(process.env.VERSION_NAME);
+            m.appVersion = m.appVersionName;
+            fs.writeFileSync("twa-manifest.json", JSON.stringify(m, null, 2) + "\n");
+          '
+
+      - name: Build Android AAB via Bubblewrap
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          npx --yes @bubblewrap/cli@latest update --manifest=twa-manifest.json --skipVersionUpgrade
+          npx --yes @bubblewrap/cli@latest build --skipPwaValidation \
+            --signingKeyPath=./android.keystore \
+            --signingKeyAlias=dailyclose \
+            --keyStorePassword="$BUBBLEWRAP_KEYSTORE_PASSWORD" \
+            --keyPassword="$BUBBLEWRAP_KEY_PASSWORD"
+
+      - name: Upload Play Store AAB & APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brana-dailyclose-android-v${{ inputs.version_name }}
+          path: |
+            daily-close-twa/app-release-bundle.aab
+            daily-close-twa/app-release-signed.apk
+            daily-close-twa/assetlinks.json
+          if-no-files-found: warn
+          retention-days: 30

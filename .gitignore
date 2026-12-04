@@ -74,3 +74,15 @@ daily-close-pwa/node_modules/
 daily-close-pwa/dist/
 dist-site/
 
+# Android Play Store TWA keys & generated Gradle build artifacts
+*.keystore
+*.jks
+*.aab
+*.apk
+daily-close-twa/app/
+daily-close-twa/gradle/
+daily-close-twa/.gradle/
+daily-close-twa/build/
+daily-close-twa/assetlinks.json
+
+
