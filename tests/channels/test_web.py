@@ -123,11 +123,13 @@ class TestWebCreditSales:
         web_retailer: Retailer,
     ):
         authenticate_client(client, db_session, web_owner)
+        issued_today = datetime.now(timezone.utc).date()
+        due_date = issued_today + timedelta(days=14)
         data = {
             "invoice_number": "INV-WEB-001",
             "retailer_id": str(web_retailer.id),
             "amount_etb": "1500.50",
-            "due_date": "2026-11-30",
+            "due_date": due_date.isoformat(),
         }
         response = client.post("/sales", data=data, follow_redirects=False)
         assert response.status_code == 303
@@ -142,6 +144,7 @@ class TestWebCreditSales:
         ).scalar_one()
         assert inv.amount_santim == 150050
         assert inv.retailer_id == web_retailer.id
+        assert inv.due_date == due_date
 
     def test_create_credit_sale_rejects_duplicate(
         self,
@@ -152,11 +155,12 @@ class TestWebCreditSales:
         web_retailer: Retailer,
     ):
         authenticate_client(client, db_session, web_owner)
+        due_date = (datetime.now(timezone.utc).date() + timedelta(days=14)).isoformat()
         data = {
             "invoice_number": "INV-DUP-WEB",
             "retailer_id": str(web_retailer.id),
             "amount_etb": "2000.00",
-            "due_date": "2026-11-30",
+            "due_date": due_date,
         }
         res1 = client.post("/sales", data=data)
         assert res1.status_code == 200 or res1.status_code == 303
@@ -175,12 +179,13 @@ class TestWebCreditSales:
         web_retailer: Retailer,
     ):
         authenticate_client(client, db_session, web_owner)
+        due_date = (datetime.now(timezone.utc).date() + timedelta(days=14)).isoformat()
         # Invalid amount
         data_bad_amt = {
             "invoice_number": "INV-BAD-AMT",
             "retailer_id": str(web_retailer.id),
             "amount_etb": "-500.00",
-            "due_date": "2026-11-30",
+            "due_date": due_date,
         }
         res = client.post("/sales", data=data_bad_amt)
         assert res.status_code == 400

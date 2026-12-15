@@ -1,12 +1,13 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Barcode, Check, CircleDollarSign, MessageSquareText, Minus, Plus, Search, ShoppingBag, Wallet } from 'lucide-react'
+import { AlertTriangle, Barcode, Camera, Check, CircleDollarSign, MessageSquareText, Minus, Plus, Search, ShoppingBag, Wallet } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { EmptyState, LoadingState, Modal, PageIntro, Panel, ScannerPanel, StatusChip, useOnline } from '@/components/shared'
 import { ApiError, apiRequest, asArray, asRecord, formatEtb, readNumber, readText } from '@/lib/api'
-import { enqueueOperation, readCatalog, saveCatalog } from '@/lib/offline/database'
+import { checkLocalDuplicateReference, enqueueOperation, readCatalog, recordUsedDigitalReferences, saveCatalog, updateOutbox, type PendingReceiptVerification } from '@/lib/offline/database'
+import { parseDigitalReceipt } from '@/lib/offline/receipt-parser'
 import { formatBilingualDate } from '@/calendar'
 import { t, type Language } from '@/lib/i18n'
 
@@ -14,6 +15,7 @@ const tenderMethods = [
   { id: 'cash', label: 'Cash' },
   { id: 'telebirr', label: 'Telebirr' },
   { id: 'cbe_birr', label: 'CBE Birr' },
+  { id: 'boa', label: 'BOA' },
   { id: 'credit', label: 'Customer credit' },
 ] as const
 
@@ -62,13 +64,14 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
   const [cart, setCart] = useState<Record<string, { product: CatalogProduct; quantity: number }>>({})
   const [method, setMethod] = useState<TenderMethod>('cash')
   const [splitTender, setSplitTender] = useState(false)
-  const [amounts, setAmounts] = useState<Record<TenderMethod, string>>({ cash: '0', telebirr: '0', cbe_birr: '0', credit: '0' })
+  const [amounts, setAmounts] = useState<Record<TenderMethod, string>>({ cash: '0', telebirr: '0', cbe_birr: '0', boa: '0', credit: '0' })
   const [retailerId, setRetailerId] = useState('')
-  const [receiptText, setReceiptText] = useState<Record<string, string>>({ telebirr: '', cbe_birr: '' })
+  const [receiptText, setReceiptText] = useState<Record<string, string>>({ telebirr: '', cbe_birr: '', boa: '' })
   const [verifiedReceipts, setVerifiedReceipts] = useState<Record<string, string>>({})
+  const [localDuplicateError, setLocalDuplicateError] = useState<string | null>(null)
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null)
   const [smsText, setSmsText] = useState('')
-  const [showScanner, setShowScanner] = useState(false)
+  const [scannerTarget, setScannerTarget] = useState<null | { kind: 'product' } | { kind: 'receipt'; method: 'telebirr' | 'cbe_birr' | 'boa' }>(null)
   const [lastReceipt, setLastReceipt] = useState<Receipt | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const checkoutLock = useRef(false)
@@ -176,21 +179,63 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
     : total > 0 ? [{ paymentMethod: method, amount: total }] : []
   const tenderTotal = tenders.reduce((sum, item) => sum + item.amount, 0)
   const tenderMatches = Math.round(tenderTotal * 100) === Math.round(total * 100)
-  const digitalMethods = tenders.filter((item) => item.paymentMethod === 'telebirr' || item.paymentMethod === 'cbe_birr')
-  const digitalVerified = digitalMethods.every((item) => verifiedReceipts[item.paymentMethod] === receiptText[item.paymentMethod]?.trim())
+  const digitalMethods = tenders.filter((item) => item.paymentMethod === 'telebirr' || item.paymentMethod === 'cbe_birr' || item.paymentMethod === 'boa')
+  const digitalVerified = digitalMethods.every((item) => {
+    const raw = receiptText[item.paymentMethod]?.trim() ?? ''
+    if (!raw) return false
+    if (online) return verifiedReceipts[item.paymentMethod] === raw
+    return parseDigitalReceipt(raw, item.paymentMethod as 'telebirr' | 'cbe_birr' | 'boa') !== null
+  })
 
   useEffect(() => {
     if (!splitTender && total > 0) setAmounts((current) => ({ ...current, [method]: total.toFixed(2) }))
   }, [method, splitTender, total])
 
   const checkout = useMutation({
-    mutationFn: async (variables: { payload: Record<string, unknown>; receipt: Omit<Receipt, 'reference' | 'status' | 'createdAt'>; idempotencyKey: string }) => {
+    mutationFn: async (variables: {
+      payload: Record<string, unknown>
+      offlinePayload: Record<string, unknown>
+      pendingVerifications: PendingReceiptVerification[]
+      receipt: Omit<Receipt, 'reference' | 'status' | 'createdAt'>
+      idempotencyKey: string
+    }) => {
       try {
         const response = await apiRequest('/api/v1/pos/checkout', { method: 'POST', body: JSON.stringify(variables.payload) })
+        const paymentLines = asArray(asRecord(response), 'paymentLines')
+        const refsToRecord = variables.pendingVerifications.map((pv) => {
+          const lineMatch = paymentLines.find((entry) => readText(asRecord(entry), 'reference')?.toUpperCase() === pv.reference.toUpperCase())
+          return {
+            reference: pv.reference,
+            provider: pv.paymentMethod,
+            amountSantim: Math.round(pv.expectedAmountEtb * 100),
+            operationId: variables.idempotencyKey,
+            status: 'verified' as const,
+            paymentLineId: lineMatch ? readText(asRecord(lineMatch), 'paymentLineId') ?? undefined : undefined,
+          }
+        })
+        if (refsToRecord.length) await recordUsedDigitalReferences(refsToRecord)
         return { status: 'confirmed' as const, response, variables }
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 0) && online) throw error
-        const saved = await enqueueOperation({ kind: 'checkout', idempotencyKey: variables.idempotencyKey, payload: variables.payload })
+        const saved = await enqueueOperation({
+          kind: 'checkout',
+          idempotencyKey: variables.idempotencyKey,
+          payload: variables.offlinePayload,
+          ...(variables.pendingVerifications.length ? { pendingVerifications: variables.pendingVerifications } : {}),
+        })
+        if (variables.pendingVerifications.length) {
+          const updatedOp = { ...saved, status: 'pending' as const, pendingVerifications: variables.pendingVerifications }
+          await updateOutbox(updatedOp)
+          await recordUsedDigitalReferences(
+            variables.pendingVerifications.map((pv) => ({
+              reference: pv.reference,
+              provider: pv.paymentMethod,
+              amountSantim: Math.round(pv.expectedAmountEtb * 100),
+              operationId: saved.id,
+              status: 'pending_verification' as const,
+            })),
+          )
+        }
         return { status: 'pending' as const, response: saved, variables }
       }
     },
@@ -199,16 +244,18 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
       const reference = readText(response, 'invoiceNumber', 'invoiceId', 'reference', 'id') ?? (result.status === 'pending' ? `LOCAL-${result.variables.idempotencyKey.slice(-8)}` : 'Confirmed')
       setLastReceipt({ ...result.variables.receipt, reference, status: result.status, createdAt: new Date() })
       setCart({})
-      setAmounts({ cash: '0', telebirr: '0', cbe_birr: '0', credit: '0' })
+      setAmounts({ cash: '0', telebirr: '0', cbe_birr: '0', boa: '0', credit: '0' })
       setRetailerId('')
-      setReceiptText({ telebirr: '', cbe_birr: '' })
+      setReceiptText({ telebirr: '', cbe_birr: '', boa: '' })
       setVerifiedReceipts({})
+      setLocalDuplicateError(null)
       setActionError(null)
       if (result.status === 'confirmed') {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
           queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] }),
           queryClient.invalidateQueries({ queryKey: ['inventory-products'] }),
+          queryClient.invalidateQueries({ queryKey: ['inventory-sku-analytics'] }),
           queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
         ])
       }
@@ -219,13 +266,20 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
   })
 
   const verifyDigital = useMutation({
-    mutationFn: ({ selectedMethod, text }: { selectedMethod: string; text: string }) => apiRequest('/api/v1/payments/verify-digital', {
-      method: 'POST',
-      body: JSON.stringify({ receiptTextOrReference: text.trim(), expectedAmountEtb: Number(amounts[selectedMethod as TenderMethod] || total) }),
-    }),
+    mutationFn: async ({ selectedMethod, text }: { selectedMethod: string; text: string }) => {
+      const dup = await checkLocalDuplicateReference(text)
+      if (dup) {
+        throw new ApiError(`Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`, 409)
+      }
+      return apiRequest('/api/v1/payments/verify-digital', {
+        method: 'POST',
+        body: JSON.stringify({ receiptTextOrReference: text.trim(), expectedAmountEtb: Number(amounts[selectedMethod as TenderMethod] || total) }),
+      })
+    },
     onSuccess: (result, variables) => {
       const response = asRecord(result)
       const level = readText(response, 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase()
+      setLocalDuplicateError(null)
       if (level === 'L2') {
         setVerifiedReceipts((current) => ({ ...current, [variables.selectedMethod]: variables.text.trim() }))
         setVerificationMessage('L2 receipt confirmed by your payment-verification service.')
@@ -235,9 +289,9 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
         setVerificationMessage(`Receipt status: ${level ?? 'unconfirmed'}. Checkout remains blocked until L2 verification.`)
       }
     },
-    onError: (error) => setVerificationMessage(error instanceof ApiError && error.status === 409 ? 'Duplicate receipt detected. No sale has been recorded.' : error instanceof Error ? error.message : 'Verification failed.'),
+    onError: (error) => setVerificationMessage(error instanceof ApiError && error.status === 409 ? error.message : error instanceof Error ? error.message : 'Verification failed.'),
   })
-  const duplicateReceipt = (verifyDigital.error instanceof ApiError && verifyDigital.error.status === 409) || readText(asRecord(verifyDigital.data), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase() === 'DUPLICATE'
+  const duplicateReceipt = Boolean(localDuplicateError) || (verifyDigital.error instanceof ApiError && verifyDigital.error.status === 409) || readText(asRecord(verifyDigital.data), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase() === 'DUPLICATE'
 
   const addProduct = (product: CatalogProduct) => {
     if (product.price == null || product.price <= 0) {
@@ -258,34 +312,118 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
     }
     return { ...current, [id]: { ...line, quantity } }
   })
-  const scanResult = useCallback((value: string) => { setLocalSearch(value); setActionError(null) }, [])
-  const closeScanner = useCallback(() => setShowScanner(false), [])
+  const handleReceiptInputChange = useCallback(async (targetMethod: string, value: string) => {
+    setReceiptText((current) => ({ ...current, [targetMethod]: value }))
+    setVerifiedReceipts((current) => ({ ...current, [targetMethod]: '' }))
+    setLocalDuplicateError(null)
+    if (!value.trim()) {
+      setVerificationMessage(null)
+      return
+    }
+    const parsed = parseDigitalReceipt(value, targetMethod as 'telebirr' | 'cbe_birr' | 'boa')
+    const dup = await checkLocalDuplicateReference(value)
+    if (dup) {
+      const msg = `Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`
+      setLocalDuplicateError(msg)
+      setVerificationMessage(msg)
+      return
+    }
+    if (!online && parsed) {
+      setVerificationMessage(`Offline queue ready (${parsed.provider.toUpperCase()} · Ref ${parsed.reference}). Will verify on reconnect.`)
+    } else {
+      setVerificationMessage(null)
+    }
+  }, [online])
 
-  const submitCheckout = () => {
+  const scanResult = useCallback((value: string) => {
+    if (scannerTarget?.kind === 'receipt') {
+      void handleReceiptInputChange(scannerTarget.method, value)
+      setActionError(null)
+      return
+    }
+    const exactMatch = products.find((p) => p.barcode === value.trim() || p.sku.toLowerCase() === value.trim().toLowerCase())
+    if (exactMatch && exactMatch.price != null && exactMatch.price > 0) {
+      setCart((current) => ({ ...current, [exactMatch.id]: { product: exactMatch, quantity: (current[exactMatch.id]?.quantity ?? 0) + 1 } }))
+      setActionError(null)
+      return
+    }
+    setLocalSearch(value)
+    setActionError(null)
+  }, [handleReceiptInputChange, products, scannerTarget])
+  const closeScanner = useCallback(() => setScannerTarget(null), [])
+
+  const submitCheckout = async () => {
     if (checkoutLock.current) return
     setActionError(null)
     if (!cartLines.length) return setActionError('Add a product to the sale first.')
     const exactTotal = Math.round(total * 100) / 100
     if (Math.round(tenderTotal * 100) !== Math.round(exactTotal * 100)) return setActionError('Tender amounts must exactly match the estimated cart total.')
     if (isCredit && !retailerId) return setActionError('Select a customer before adding a credit tender.')
-    if (!digitalVerified) return setActionError('Verify each digital receipt at L2 before completing checkout.')
-    if (!online && digitalMethods.length) return setActionError('Digital payment receipts must be verified online before checkout.')
+
+    // Parse & block local duplicate references immediately (online or offline)
+    const pendingVerifications: PendingReceiptVerification[] = []
+    const seenInCart = new Set<string>()
+    for (const dm of digitalMethods) {
+      const raw = receiptText[dm.paymentMethod]?.trim() ?? ''
+      if (!raw) return setActionError(`Scan or paste the ${dm.paymentMethod.toUpperCase()} receipt reference first.`)
+      const parsed = parseDigitalReceipt(raw, dm.paymentMethod as 'telebirr' | 'cbe_birr' | 'boa')
+      if (!parsed) return setActionError(`Could not extract a valid transaction reference from ${dm.paymentMethod.toUpperCase()} input.`)
+      if (seenInCart.has(parsed.reference)) {
+        return setActionError(`Reference '${parsed.reference}' cannot be used twice in the same checkout.`)
+      }
+      seenInCart.add(parsed.reference)
+      const dup = await checkLocalDuplicateReference(raw)
+      if (dup) {
+        const msg = `Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`
+        setLocalDuplicateError(msg)
+        setVerificationMessage(msg)
+        return setActionError(msg)
+      }
+      if (online && verifiedReceipts[dm.paymentMethod] !== raw) {
+        return setActionError('Verify each digital receipt at L2 before completing online checkout.')
+      }
+      pendingVerifications.push({
+        paymentMethod: dm.paymentMethod,
+        reference: parsed.reference,
+        rawText: raw,
+        expectedAmountEtb: dm.amount,
+        status: online ? 'verified' : 'pending_verification',
+      })
+    }
 
     checkoutLock.current = true
     const idempotencyKey = `dc-${crypto.randomUUID()}`
-    const payload: Record<string, unknown> = {
+    const basePayload = {
       idempotencyKey,
       ...(resolvedWarehouseId ? { warehouseId: resolvedWarehouseId } : {}),
       items: cartLines.map(({ product, quantity }) => ({ productId: product.id, quantity })),
-      tenders: tenders.map((tender) => ({
-        ...tender,
-        ...(['telebirr', 'cbe_birr'].includes(tender.paymentMethod) && verifiedReceipts[tender.paymentMethod] ? { reference: verifiedReceipts[tender.paymentMethod] } : {}),
-      })),
       ...(retailerId ? { shopId: retailerId } : {}),
+    }
+    const payload: Record<string, unknown> = {
+      ...basePayload,
+      tenders: tenders.map((tender) => {
+        const pv = pendingVerifications.find((p) => p.paymentMethod === tender.paymentMethod)
+        return {
+          ...tender,
+          ...(pv ? { reference: pv.reference } : {}),
+        }
+      }),
+    }
+    const offlinePayload: Record<string, unknown> = {
+      ...basePayload,
+      tenders: tenders.map((tender) => {
+        const pv = pendingVerifications.find((p) => p.paymentMethod === tender.paymentMethod)
+        return {
+          ...tender,
+          ...(pv ? { reference: pv.reference, pendingVerification: true } : {}),
+        }
+      }),
     }
     checkout.mutate({
       idempotencyKey,
       payload,
+      offlinePayload,
+      pendingVerifications,
       receipt: { total: exactTotal, items: cartLines.map(({ product, quantity }) => ({ name: product.name, quantity, price: product.price ?? 0 })) },
     })
   }
@@ -301,7 +439,7 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
         <Panel className="catalog-panel">
           <div className="pos-search-row">
             <label className="search-control"><Search aria-hidden="true" /><input placeholder={t('searchProducts', language)} aria-label={t('searchProducts', language)} value={localSearch || globalSearch} onChange={(event) => setLocalSearch(event.target.value)} /></label>
-            <Button variant="outline" onClick={() => setShowScanner(true)}><Barcode data-icon="inline-start" />{t('scanBarcode', language)}</Button>
+            <Button variant="outline" onClick={() => setScannerTarget({ kind: 'product' })}><Barcode data-icon="inline-start" />{t('scanBarcode', language)}</Button>
             {canManageInventory && <Button variant="outline" onClick={() => setQuickAddOpen(true)}><Plus data-icon="inline-start" />{t('newItem', language)}</Button>}
           </div>
           {products.length > 0 && (
@@ -363,7 +501,7 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
               </div>
             ) : (
               <div className="method-grid">
-                {tenderMethods.map(({ id, label }) => <button key={id} className={`method-choice${method === id ? ' method-selected' : ''}`} onClick={() => { setMethod(id); setActionError(null) }}><span>{id === 'cash' ? <Wallet /> : id === 'credit' ? <CircleDollarSign /> : <span className="method-initial">{id === 'telebirr' ? 'T' : 'C'}</span>}</span>{label}{method === id && <Check className="method-check" />}</button>)}
+                {tenderMethods.map(({ id, label }) => <button key={id} className={`method-choice${method === id ? ' method-selected' : ''}`} onClick={() => { setMethod(id); setActionError(null) }}><span>{id === 'cash' ? <Wallet /> : id === 'credit' ? <CircleDollarSign /> : <span className="method-initial">{id === 'telebirr' ? 'T' : id === 'boa' ? 'B' : 'C'}</span>}</span>{label}{method === id && <Check className="method-check" />}</button>)}
               </div>
             )}
             {isCredit && (
@@ -387,12 +525,19 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
             {digitalMethods.map(({ paymentMethod: digitalMethod }) => (
               <div className="digital-verify" key={digitalMethod}>
                 <label className="form-field compact-field">
-                  <span>{digitalMethod === 'telebirr' ? 'Telebirr' : 'CBE Birr'} receipt text</span>
-                  <input value={receiptText[digitalMethod] ?? ''} onChange={(event) => { const value = event.target.value; setReceiptText((current) => ({ ...current, [digitalMethod]: value })); setVerifiedReceipts((current) => ({ ...current, [digitalMethod]: '' })) }} placeholder="Paste SMS confirmation or reference" />
+                  <span>{digitalMethod === 'telebirr' ? 'Telebirr' : digitalMethod === 'boa' ? 'BOA (Abyssinia)' : 'CBE Birr'} receipt QR / SMS / ref</span>
+                  <input value={receiptText[digitalMethod] ?? ''} onChange={(event) => void handleReceiptInputChange(digitalMethod, event.target.value)} placeholder="Scan QR or paste SMS confirmation / reference" />
                 </label>
-                <Button variant="outline" size="sm" onClick={() => verifyDigital.mutate({ selectedMethod: digitalMethod, text: receiptText[digitalMethod] ?? '' })} disabled={verifyDigital.isPending || !receiptText[digitalMethod]?.trim()}>
-                  {verifiedReceipts[digitalMethod] === receiptText[digitalMethod]?.trim() ? 'L2 verified' : 'Verify receipt'}
-                </Button>
+                <div className="row-actions" style={{ justifyContent: 'flex-start' }}>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setScannerTarget({ kind: 'receipt', method: digitalMethod as 'telebirr' | 'cbe_birr' | 'boa' })}>
+                    <Camera data-icon="inline-start" />Scan QR
+                  </Button>
+                  {online && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => verifyDigital.mutate({ selectedMethod: digitalMethod, text: receiptText[digitalMethod] ?? '' })} disabled={verifyDigital.isPending || !receiptText[digitalMethod]?.trim() || Boolean(localDuplicateError)}>
+                      {verifiedReceipts[digitalMethod] === receiptText[digitalMethod]?.trim() ? 'L2 verified' : 'Verify receipt'}
+                    </Button>
+                  )}
+                </div>
               </div>
             ))}
             {verificationMessage && <p className={duplicateReceipt ? 'form-error' : 'form-hint'} role={duplicateReceipt ? 'alert' : 'status'}>{verificationMessage}</p>}
@@ -401,7 +546,7 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
           {actionError && <p className="form-error" role="alert">{actionError}</p>}
           {checkout.isError && <p className="form-error" role="alert">{checkout.error.message}</p>}
           <div className="checkout-total"><span>Tendered</span><strong>{formatEtb(tenderTotal, language)}</strong></div>
-          <Button className="checkout-button" size="lg" onClick={submitCheckout} disabled={!cartLines.length || checkout.isPending || !tenderMatches}>{checkout.isPending ? 'Saving sale…' : t('checkout', language)}<span>{formatEtb(total, language)}</span></Button>
+          <Button className="checkout-button" size="lg" onClick={() => void submitCheckout()} disabled={!cartLines.length || checkout.isPending || !tenderMatches || (online && !digitalVerified) || Boolean(localDuplicateError)}>{checkout.isPending ? 'Saving sale…' : t('checkout', language)}<span>{formatEtb(total, language)}</span></Button>
           <p className="checkout-security">Each checkout carries a unique idempotency key. Queued sales stay on this device until server-confirmed.</p>
         </Panel>
       </div>
@@ -418,7 +563,7 @@ export function PosView({ language, globalSearch, shopName, canManageInventory, 
         {smsPreview.isError && <p className="form-error" role="alert">{smsPreview.error.message}</p>}
         {smsPreview.isSuccess && <div className="sms-preview-result" role="status"><strong>Server preview · not a sale</strong><pre>{JSON.stringify(smsPreview.data, null, 2)}</pre></div>}
       </Panel>
-      {showScanner && <ScannerPanel onResult={scanResult} onClose={closeScanner} />}
+      {scannerTarget && <ScannerPanel onResult={scanResult} onClose={closeScanner} />}
       {quickAddOpen && <QuickProductModal language={language} isSaving={quickCreate.isPending} error={quickCreate.error} onClose={() => setQuickAddOpen(false)} onSave={(values) => quickCreate.mutate(values)} />}
       {lastReceipt && <ReceiptModal receipt={lastReceipt} shopName={shopName} language={language} onClose={() => setLastReceipt(null)} />}
     </div>

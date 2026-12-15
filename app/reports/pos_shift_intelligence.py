@@ -95,6 +95,7 @@ def compute_pos_shift_intelligence(
     cash_santim = 0
     telebirr_santim = 0
     cbe_santim = 0
+    boa_santim = 0
 
     inv_ids = [inv.id for inv in invoices]
     if inv_ids:
@@ -114,10 +115,12 @@ def compute_pos_shift_intelligence(
                 cash_santim += match.matched_santim
             elif "telebirr" in ref or "tb" in ref:
                 telebirr_santim += match.matched_santim
+            elif "boa" in ref or "abyssinia" in ref:
+                boa_santim += match.matched_santim
             elif "cbe" in ref:
                 cbe_santim += match.matched_santim
 
-    paid_digital_cash = cash_santim + telebirr_santim + cbe_santim
+    paid_digital_cash = cash_santim + telebirr_santim + cbe_santim + boa_santim
     credit_santim = max(0, total_sales_santim - paid_digital_cash)
 
     def calc_pct(amt: int) -> float:
@@ -127,6 +130,7 @@ def compute_pos_shift_intelligence(
         TenderShare("Cash", santim_to_etb(cash_santim), calc_pct(cash_santim)),
         TenderShare("Telebirr", santim_to_etb(telebirr_santim), calc_pct(telebirr_santim)),
         TenderShare("CBE Birr", santim_to_etb(cbe_santim), calc_pct(cbe_santim)),
+        TenderShare("BOA", santim_to_etb(boa_santim), calc_pct(boa_santim)),
         TenderShare("Customer Credit", santim_to_etb(credit_santim), calc_pct(credit_santim)),
     ]
 

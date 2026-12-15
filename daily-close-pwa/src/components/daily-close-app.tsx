@@ -77,7 +77,18 @@ export function DailyCloseApp() {
   const outboxQuery = useQuery({ queryKey: ['offline-outbox'], queryFn: getOutbox, refetchInterval: 8_000 })
   const syncMutation = useMutation({
     mutationFn: syncOutbox,
-    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['offline-outbox'] }) },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['offline-outbox'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
+        queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+        queryClient.invalidateQueries({ queryKey: ['retailers'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-products'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-sku-analytics'] }),
+        queryClient.invalidateQueries({ queryKey: ['payment-verification-queue'] }),
+        queryClient.invalidateQueries({ queryKey: ['payment-leakage-audit'] }),
+      ])
+    },
     onError: async () => { await queryClient.invalidateQueries({ queryKey: ['offline-outbox'] }) },
   })
 

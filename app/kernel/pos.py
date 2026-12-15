@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Sequence
 
@@ -25,7 +25,13 @@ from sqlalchemy.orm import Session
 
 from app.inventory.exceptions import InsufficientStockError, ProductNotFoundError
 from app.inventory.service import dispatch_stock, get_primary_warehouse, get_product, get_total_stock_on_hand, receive_stock
-from app.kernel.digital_verification import parse_payment_receipt_text
+from app.kernel.digital_verification import (
+    InvalidReceiptError,
+    extract_canonical_reference,
+    find_existing_digital_reference,
+    flag_duplicate_digital_reference,
+    parse_payment_receipt_text,
+)
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, MatchTier, PaymentState
 from app.kernel.events import append_event
 from app.kernel.models import Event, Invoice, InvoiceItem, PaymentLine, PaymentMatch, Product, Retailer, Warehouse
@@ -58,9 +64,10 @@ class POSItemInput:
 
 @dataclass
 class POSTenderInput:
-    payment_method: str  # 'cash', 'telebirr', 'cbe', 'credit'
+    payment_method: str  # 'cash', 'telebirr', 'cbe', 'boa', 'credit'
     amount_santim: int
     reference: str | None = None
+    pending_verification: bool = False
 
 
 @dataclass
@@ -68,7 +75,17 @@ class POSTenderSummary:
     cash_santim: int = 0
     telebirr_santim: int = 0
     cbe_santim: int = 0
+    boa_santim: int = 0
     credit_santim: int = 0
+
+
+@dataclass
+class POSPaymentLineInfo:
+    payment_line_id: uuid.UUID
+    payment_method: str
+    reference: str | None
+    evidence_level: str
+    amount_santim: int
 
 
 @dataclass
@@ -84,6 +101,7 @@ class POSCheckoutResult:
     items_count: int
     created_at: datetime
     is_idempotent_replay: bool = False
+    payment_lines: list[POSPaymentLineInfo] = field(default_factory=list)
 
 
 def _get_or_create_walkin_retailer(session: Session, tenant_id: uuid.UUID) -> Retailer:
@@ -161,15 +179,36 @@ def execute_pos_checkout(
                 PaymentLine.row_key.like(f"{pos_row_key}%"),
             )
         ).scalars().all()
+        replay_payment_lines: list[POSPaymentLineInfo] = []
         for line in all_lines:
-            if "cash" in (line.row_key or ""):
+            rk = line.row_key or ""
+            if "cash" in rk:
                 tender_sum.cash_santim += line.amount_santim
-            elif "telebirr" in (line.row_key or ""):
+                m_lbl = "cash"
+            elif "telebirr" in rk:
                 tender_sum.telebirr_santim += line.amount_santim
-            elif "cbe" in (line.row_key or ""):
+                m_lbl = "telebirr"
+            elif "boa" in rk or "abyssinia" in rk:
+                tender_sum.boa_santim += line.amount_santim
+                m_lbl = "boa"
+            elif "cbe" in rk:
                 tender_sum.cbe_santim += line.amount_santim
+                m_lbl = "cbe"
+            else:
+                m_lbl = "cash"
+            replay_payment_lines.append(
+                POSPaymentLineInfo(
+                    payment_line_id=line.id,
+                    payment_method=m_lbl,
+                    reference=line.raw_reference,
+                    evidence_level=line.evidence_level,
+                    amount_santim=line.amount_santim,
+                )
+            )
 
-        rem = inv.amount_santim - (tender_sum.cash_santim + tender_sum.telebirr_santim + tender_sum.cbe_santim)
+        rem = inv.amount_santim - (
+            tender_sum.cash_santim + tender_sum.telebirr_santim + tender_sum.cbe_santim + tender_sum.boa_santim
+        )
         tender_sum.credit_santim = max(0, rem)
 
         return POSCheckoutResult(
@@ -184,6 +223,7 @@ def execute_pos_checkout(
             items_count=len(inv.items) if inv.items else len(items),
             created_at=inv.created_at,
             is_idempotent_replay=True,
+            payment_lines=replay_payment_lines,
         )
 
     # 2. Resolve warehouse
@@ -219,8 +259,8 @@ def execute_pos_checkout(
     if discount_santim > cart_subtotal_santim:
         raise POSValidationError("Discount cannot exceed cart subtotal.")
 
-    # RBAC: Discount > 10% requires manager or owner
-    if discount_santim > (cart_subtotal_santim * 0.10):
+    # RBAC: Discount > 10% requires manager or owner (pure integer math, Rule 1)
+    if discount_santim * 10 > cart_subtotal_santim:
         if user_role.lower() not in ("manager", "owner", "admin"):
             raise POSPermissionError("Manual discount exceeding 10% requires Manager or Owner privilege.")
 
@@ -239,6 +279,8 @@ def execute_pos_checkout(
             tender_summary.telebirr_santim += amt
         elif m in ("cbe", "cbe_birr", "cbebirr"):
             tender_summary.cbe_santim += amt
+        elif m in ("boa", "abyssinia", "bank_of_abyssinia"):
+            tender_summary.boa_santim += amt
         elif m == "credit":
             tender_summary.credit_santim += amt
         else:
@@ -359,65 +401,73 @@ def execute_pos_checkout(
         )
 
     # 8. Record Immediate Payment Lines & Matches for Non-Credit Tenders
+    seen_digital_refs: set[str] = set()
+    created_payment_lines: list[POSPaymentLineInfo] = []
     for t in tenders:
         m = t.payment_method.strip().lower()
         if m == "credit" or t.amount_santim <= 0:
             continue
 
-        is_digital = m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr")
-        clean_ref = t.reference.strip().upper() if (t.reference and t.reference.strip()) else None
+        is_digital = m in ("telebirr", "tb", "cbe", "cbe_birr", "cbebirr", "boa", "abyssinia", "bank_of_abyssinia")
+        if m in ("telebirr", "tb"):
+            norm_method = "telebirr"
+        elif m in ("boa", "abyssinia", "bank_of_abyssinia"):
+            norm_method = "boa"
+        elif m in ("cbe", "cbe_birr", "cbebirr"):
+            norm_method = "cbe"
+        else:
+            norm_method = "cash"
+
+        clean_ref: str | None = None
+        if t.reference and t.reference.strip():
+            if is_digital:
+                try:
+                    clean_ref, _detected_prov, _ = extract_canonical_reference(
+                        t.reference, fallback_provider=norm_method
+                    )
+                except InvalidReceiptError as exc:
+                    raise POSValidationError(str(exc)) from exc
+            else:
+                clean_ref = t.reference.strip().upper()
 
         if is_digital and clean_ref:
-            existing_ref = session.execute(
-                select(PaymentLine).where(
-                    PaymentLine.tenant_id == tenant_id,
-                    or_(
-                        PaymentLine.raw_reference == clean_ref,
-                        PaymentLine.source_ref.like(f"%{clean_ref}%"),
-                    ),
-                    PaymentLine.state == PaymentState.CONFIRMED.value,
-                    PaymentLine.evidence_level == EvidenceLevel.L2.value,
+            if clean_ref in seen_digital_refs:
+                raise DuplicatePOSReferenceError(
+                    f"Digital transaction reference '{clean_ref}' cannot be used twice in the same checkout."
                 )
-            ).scalars().first()
+            existing_ref = find_existing_digital_reference(session, tenant_id=tenant_id, reference=clean_ref)
             if existing_ref:
-                append_event(
+                msg = flag_duplicate_digital_reference(
                     session,
                     tenant_id=tenant_id,
-                    event_type="payment.duplicate_flagged",
-                    aggregate_type="payment_line",
-                    aggregate_id=existing_ref.id,
-                    actor_id=user_id,
-                    payload={
-                        "attempted_reference": clean_ref,
-                        "existing_payment_line_id": str(existing_ref.id),
-                        "source": "pos_checkout",
-                    },
+                    user_id=user_id,
+                    reference=clean_ref,
+                    existing_line=existing_ref,
+                    source="pos_checkout",
                 )
-                ts_str = existing_ref.created_at.strftime("%Y-%m-%d %H:%M UTC") if existing_ref.created_at else "earlier"
-                raise DuplicatePOSReferenceError(
-                    f"Digital transaction reference '{clean_ref}' has already been verified on {ts_str} — DO NOT RELEASE GOODS."
-                )
+                raise DuplicatePOSReferenceError(msg)
+            seen_digital_refs.add(clean_ref)
 
         evidence = (
-            EvidenceLevel.L2.value
-            if (is_digital and clean_ref)
+            EvidenceLevel.L4.value
+            if (is_digital and (not clean_ref or t.pending_verification))
             else (
-                EvidenceLevel.L4.value
+                EvidenceLevel.L2.value
                 if is_digital
                 else EvidenceLevel.L3.value
             )
         )
-        t_row_key = f"{pos_row_key}_{m}_{secrets.token_hex(2)}"
+        t_row_key = f"{pos_row_key}_{norm_method}_{secrets.token_hex(2)}"
 
         payment_line = PaymentLine(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
-            source_ref=f"POS-{m.upper()}-{clean_ref or clean_idemp[:6]}",
+            source_ref=f"POS-{norm_method.upper()}-{clean_ref or clean_idemp[:6]}",
             row_key=t_row_key,
             amount_santim=t.amount_santim,
             value_date=today_date,
             counterparty_name=retailer.name,
-            raw_reference=clean_ref or f"POS checkout tender via {m}",
+            raw_reference=clean_ref or f"POS checkout tender via {norm_method}",
             evidence_level=evidence,
             state=PaymentState.CONFIRMED.value,
             is_previously_reversed=False,
@@ -425,6 +475,15 @@ def execute_pos_checkout(
         )
         session.add(payment_line)
         session.flush()
+        created_payment_lines.append(
+            POSPaymentLineInfo(
+                payment_line_id=payment_line.id,
+                payment_method=norm_method,
+                reference=clean_ref,
+                evidence_level=evidence,
+                amount_santim=t.amount_santim,
+            )
+        )
 
         if evidence == EvidenceLevel.L2.value and clean_ref:
             append_event(
@@ -436,7 +495,7 @@ def execute_pos_checkout(
                 actor_id=user_id,
                 payload={
                     "payment_line_id": str(payment_line.id),
-                    "provider": "cbe" if "cbe" in m else "telebirr",
+                    "provider": norm_method,
                     "reference": clean_ref,
                     "amount_santim": t.amount_santim,
                     "amount_etb": santim_to_etb(t.amount_santim),
@@ -479,6 +538,7 @@ def execute_pos_checkout(
                 "cash_santim": tender_summary.cash_santim,
                 "telebirr_santim": tender_summary.telebirr_santim,
                 "cbe_santim": tender_summary.cbe_santim,
+                "boa_santim": tender_summary.boa_santim,
                 "credit_santim": tender_summary.credit_santim,
             },
             "warehouse_id": str(warehouse_id),
@@ -498,6 +558,7 @@ def execute_pos_checkout(
         items_count=len(resolved_items),
         created_at=now_utc,
         is_idempotent_replay=False,
+        payment_lines=created_payment_lines,
     )
 
 
@@ -540,19 +601,14 @@ def preview_sms_sale(
     if parsed.amount_santim <= 0:
         raise POSValidationError("Could not extract a valid ETB amount from SMS text.")
 
-    method = "cbe_birr" if parsed.provider == "cbe" else "telebirr"
+    if parsed.provider == "cbe":
+        method = "cbe_birr"
+    elif parsed.provider == "boa":
+        method = "boa"
+    else:
+        method = "telebirr"
 
-    existing_ref = session.execute(
-        select(PaymentLine).where(
-            PaymentLine.tenant_id == tenant_id,
-            or_(
-                PaymentLine.raw_reference == parsed.reference,
-                PaymentLine.source_ref.like(f"%{parsed.reference}%"),
-            ),
-            PaymentLine.state == PaymentState.CONFIRMED.value,
-            PaymentLine.evidence_level == EvidenceLevel.L2.value,
-        )
-    ).scalars().first()
+    existing_ref = find_existing_digital_reference(session, tenant_id=tenant_id, reference=parsed.reference)
 
     products = session.execute(
         select(Product).where(

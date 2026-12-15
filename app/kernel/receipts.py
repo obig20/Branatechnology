@@ -270,6 +270,9 @@ def _tender_labels(method: str, evidence_level: str | None) -> tuple[str, str, s
     elif m in ("cbe", "cbe_birr", "cbebirr"):
         norm = "cbe"
         lbl_en, lbl_am = "CBE Birr", "ሲቢኢ ብር"
+    elif m in ("boa", "abyssinia", "bank_of_abyssinia"):
+        norm = "boa"
+        lbl_en, lbl_am = "Bank of Abyssinia", "አቢሲኒያ ባንክ"
     elif m == "credit":
         norm = "credit"
         lbl_en, lbl_am = "Credit Added", "ብድር ተጨምሯል"
@@ -299,8 +302,11 @@ def _extract_method_and_ref(line: PaymentLine) -> tuple[str, str | None]:
     for candidate, norm in (
         ("cbe_birr", "cbe"),
         ("cbebirr", "cbe"),
+        ("bank_of_abyssinia", "boa"),
+        ("abyssinia", "boa"),
         ("telebirr", "telebirr"),
         ("cbe", "cbe"),
+        ("boa", "boa"),
         ("cash", "cash"),
         ("tb", "telebirr"),
     ):
@@ -312,7 +318,9 @@ def _extract_method_and_ref(line: PaymentLine) -> tuple[str, str | None]:
     if raw_ref and not raw_ref.lower().startswith("pos checkout tender via ") and not raw_ref.lower().startswith("customer repayment via "):
         ref = raw_ref
     elif line.source_ref and (
-        line.source_ref.upper().startswith("TELEBIRR-") or line.source_ref.upper().startswith("CBE-")
+        line.source_ref.upper().startswith("TELEBIRR-")
+        or line.source_ref.upper().startswith("CBE-")
+        or line.source_ref.upper().startswith("BOA-")
     ):
         ref = line.source_ref.split("-", 1)[1].strip() or None
     else:

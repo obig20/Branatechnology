@@ -27,6 +27,7 @@ from app.inventory.analytics import (
     get_margin_alerts,
     get_product_profitability,
     get_sales_velocity,
+    get_sku_analytics_overview,
 )
 from app.inventory.costing import calculate_gross_margin_percentage
 from app.inventory.exceptions import (
@@ -219,9 +220,33 @@ def get_profitability_report(
 ):
     products = get_product_profitability(session, principal.tenant.id, start_date, end_date, limit)
     categories = get_category_profitability(session, principal.tenant.id, start_date, end_date)
+    window_days = max(1, (end_date - start_date).days) if (start_date and end_date and end_date >= start_date) else 30
+    sku_overview = get_sku_analytics_overview(session, principal.tenant.id, days=window_days)
     return {
         "products": products,
         "categories": categories,
+        "sku_overview": sku_overview[:limit],
+    }
+
+
+@router.get("/sku-analytics")
+def get_sku_analytics_endpoint(
+    days: int = Query(30, ge=1, le=365),
+    principal: ApiPrincipal = Depends(api_auth),
+    session: Session = Depends(get_session),
+):
+    skus = get_sku_analytics_overview(session, principal.tenant.id, days=days)
+    dead_skus = [s for s in skus if s["is_dead_stock"]]
+    return {
+        "period_days": days,
+        "skus": skus,
+        "summary": {
+            "total_skus": len(skus),
+            "dead_stock_count": len(dead_skus),
+            "total_trapped_capital_santim": sum(s["trapped_capital_santim"] for s in dead_skus),
+            "total_gross_profit_santim": sum(s["gross_profit_santim"] for s in skus),
+            "total_revenue_santim": sum(s["revenue_santim"] for s in skus),
+        },
     }
 
 
@@ -391,12 +416,18 @@ def get_products(
         offset=offset,
     )
 
+    sku_metrics = {
+        row["product_id"]: row
+        for row in get_sku_analytics_overview(session, principal.tenant.id, days=30)
+    }
+
     results = []
     for p in prods:
         on_hand = get_total_stock_on_hand(session, principal.tenant.id, p.id)
         margin = calculate_gross_margin_percentage(
             p.selling_price_santim, p.selling_price_santim - p.cost_price_santim
         )
+        metrics = sku_metrics.get(str(p.id), {})
         results.append({
             "id": str(p.id),
             "sku": p.sku,
@@ -412,6 +443,13 @@ def get_products(
             "is_batch_tracked": p.is_batch_tracked,
             "category_id": str(p.category_id) if p.category_id else None,
             "supplier_id": str(p.default_supplier_id) if p.default_supplier_id else None,
+            "units_sold_30d": metrics.get("units_sold", 0),
+            "revenue_santim_30d": metrics.get("revenue_santim", 0),
+            "gross_profit_santim_30d": metrics.get("gross_profit_santim", 0),
+            "realized_margin_percentage_30d": metrics.get("gross_margin_percentage", margin),
+            "daily_velocity": metrics.get("daily_velocity", 0.0),
+            "is_dead_stock": metrics.get("is_dead_stock", False),
+            "velocity_status": metrics.get("velocity_status", "HEALTHY"),
         })
     return {"products": results}
 

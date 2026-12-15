@@ -70,6 +70,8 @@ def _guess_digital_provider(text: str | None) -> str:
     lower = text.lower()
     if "telebirr" in lower or "tb" in lower or "ቴሌብር" in text:
         return "telebirr"
+    if "boa" in lower or "abyssinia" in lower or "አቢሲኒያ" in text:
+        return "boa"
     if "cbe" in lower or "ንግድ ባንክ" in text:
         return "cbe"
     return "other"
@@ -104,7 +106,22 @@ def compute_digital_leakage_audit(
         ref_text = f"{line.source_ref or ''} {line.raw_reference or ''}"
         is_digital = (
             line.evidence_level in (EvidenceLevel.L2.value, EvidenceLevel.L4.value)
-            or any(k in ref_text.lower() for k in ("telebirr", "cbe", "cbebirr", "cbe_birr", "tb-", "pos-tb", "pos-telebirr", "pos-cbe"))
+            or any(
+                k in ref_text.lower()
+                for k in (
+                    "telebirr",
+                    "cbe",
+                    "cbebirr",
+                    "cbe_birr",
+                    "boa",
+                    "abyssinia",
+                    "tb-",
+                    "pos-tb",
+                    "pos-telebirr",
+                    "pos-cbe",
+                    "pos-boa",
+                )
+            )
         )
 
         if not is_digital:

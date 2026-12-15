@@ -20,6 +20,13 @@ from typing import Any, Sequence
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.kernel.digital_verification import (
+    DuplicatePaymentReferenceError,
+    InvalidReceiptError,
+    extract_canonical_reference,
+    find_existing_digital_reference,
+    flag_duplicate_digital_reference,
+)
 from app.kernel.enums import EvidenceLevel, InvoiceState, MatchState, MatchTier, PaymentState
 from app.kernel.events import append_event
 from app.kernel.models import Event, Invoice, PaymentLine, PaymentMatch, Retailer
@@ -61,6 +68,7 @@ class RepaymentResult:
     allocations: list[InvoiceAllocation]
     total_customer_outstanding_santim: int
     recorded_at: datetime
+    evidence_level: str = EvidenceLevel.L3.value
 
 
 def record_credit_repayment(
@@ -75,6 +83,7 @@ def record_credit_repayment(
     reference: str | None = None,
     notes: str | None = None,
     payment_date: date | None = None,
+    pending_verification: bool = False,
 ) -> RepaymentResult:
     """
     Record an in-person customer credit repayment.
@@ -115,19 +124,70 @@ def record_credit_repayment(
     now_utc = datetime.now(timezone.utc)
     clean_method = payment_method.strip().lower()
 
-    # Evidence Level: L2 if digital transfer reference provided (Telebirr/CBE), else L3 (counter cashier collection)
-    evidence = EvidenceLevel.L2.value if (reference and clean_method in ("telebirr", "cbe", "bank")) else EvidenceLevel.L3.value
+    is_digital = clean_method in (
+        "telebirr",
+        "tb",
+        "cbe",
+        "cbe_birr",
+        "cbebirr",
+        "bank",
+        "boa",
+        "abyssinia",
+        "bank_of_abyssinia",
+    )
+    if clean_method in ("telebirr", "tb"):
+        norm_method = "telebirr"
+    elif clean_method in ("boa", "abyssinia", "bank_of_abyssinia"):
+        norm_method = "boa"
+    elif clean_method in ("cbe", "cbe_birr", "cbebirr", "bank"):
+        norm_method = "cbe"
+    else:
+        norm_method = clean_method
+
+    clean_ref: str | None = None
+    if reference and reference.strip():
+        if is_digital:
+            try:
+                clean_ref, _prov, _ = extract_canonical_reference(reference, fallback_provider=norm_method)
+            except InvalidReceiptError as exc:
+                raise InvalidRepaymentError(str(exc)) from exc
+        else:
+            clean_ref = reference.strip()
+
+    if is_digital and clean_ref:
+        existing_ref = find_existing_digital_reference(session, tenant_id=tenant_id, reference=clean_ref)
+        if existing_ref:
+            msg = flag_duplicate_digital_reference(
+                session,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                reference=clean_ref,
+                existing_line=existing_ref,
+                source="credit_repayment",
+            )
+            raise DuplicatePaymentReferenceError(msg)
+
+    # Evidence Level: L4 if digital without verified reference or pending_verification,
+    # L2 if digital transfer reference provided (Telebirr/CBE/BOA), else L3 (counter cashier collection)
+    if is_digital:
+        evidence = (
+            EvidenceLevel.L4.value
+            if (not clean_ref or pending_verification)
+            else EvidenceLevel.L2.value
+        )
+    else:
+        evidence = EvidenceLevel.L3.value
 
     # 3. Create PaymentLine
     payment_line = PaymentLine(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        source_ref=f"REPAY-{clean_method.upper()}-{reference or clean_idempotency[:8]}",
+        source_ref=f"REPAY-{norm_method.upper()}-{clean_ref or clean_idempotency[:8]}",
         row_key=row_key,
         amount_santim=validated_amount,
         value_date=today_date,
         counterparty_name=retailer.name,
-        raw_reference=notes or f"Customer repayment via {clean_method}",
+        raw_reference=clean_ref or notes or f"Customer repayment via {norm_method}",
         evidence_level=evidence,
         state=PaymentState.CONFIRMED.value,
         is_previously_reversed=False,
@@ -277,10 +337,11 @@ def record_credit_repayment(
         retailer_id=retailer_id,
         retailer_name=retailer.name,
         amount_santim=validated_amount,
-        payment_method=clean_method,
+        payment_method=norm_method,
         idempotency_key=clean_idempotency,
-        reference=reference,
+        reference=clean_ref,
         allocations=allocations,
         total_customer_outstanding_santim=total_outstanding,
         recorded_at=now_utc,
+        evidence_level=evidence,
     )

@@ -666,3 +666,130 @@ def compute_inventory_margin_health(
         "overstock_alerts": overstock_alerts,
         "recent_cost_changes": recent_cost_changes[:20],
     }
+
+
+def get_sku_analytics_overview(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    days: int = 30,
+) -> list[dict]:
+    """
+    Unified read-only per-SKU analytics combining catalog pricing/costing,
+    realized period revenue/COGS/gross profit (integer santim), sales velocity,
+    and dead-stock flags across all active SKUs (including zero-sale SKUs).
+    """
+    set_tenant(session, tenant_id)
+    window_days = max(1, days)
+    start_date = date.today() - timedelta(days=window_days)
+
+    product_rows = session.execute(
+        select(
+            Product,
+            ProductCategory.name.label("category_name"),
+            func.coalesce(func.sum(StockLevel.quantity_on_hand), 0).label("on_hand"),
+        )
+        .outerjoin(ProductCategory, ProductCategory.id == Product.category_id)
+        .outerjoin(StockLevel, StockLevel.product_id == Product.id)
+        .where(Product.tenant_id == tenant_id, Product.is_active.is_(True))
+        .group_by(Product.id, ProductCategory.name)
+        .order_by(Product.name.asc())
+    ).all()
+
+    sales_rows = session.execute(
+        select(
+            InvoiceItem.product_id,
+            func.coalesce(func.sum(InvoiceItem.quantity), 0).label("units_sold"),
+            func.coalesce(func.sum(InvoiceItem.subtotal_santim), 0).label("revenue_santim"),
+            func.coalesce(func.sum(InvoiceItem.quantity * InvoiceItem.unit_cost_santim), 0).label("cogs_santim"),
+            func.coalesce(func.sum(InvoiceItem.gross_profit_santim), 0).label("gross_profit_santim"),
+        )
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .where(
+            InvoiceItem.tenant_id == tenant_id,
+            Invoice.issued_date >= start_date,
+            Invoice.state != "void",
+        )
+        .group_by(InvoiceItem.product_id)
+    ).all()
+
+    sales_map = {
+        row.product_id: {
+            "units_sold": int(row.units_sold),
+            "revenue_santim": int(row.revenue_santim),
+            "cogs_santim": int(row.cogs_santim),
+            "gross_profit_santim": int(row.gross_profit_santim),
+        }
+        for row in sales_rows
+    }
+
+    results: list[dict] = []
+    for prod, category_name, on_hand_raw in product_rows:
+        on_hand = int(on_hand_raw)
+        sold = sales_map.get(prod.id, {})
+        units_sold = sold.get("units_sold", 0)
+        revenue_santim = sold.get("revenue_santim", 0)
+        cogs_santim = sold.get("cogs_santim", 0)
+        gross_profit_santim = sold.get("gross_profit_santim", 0)
+
+        unit_profit_santim = prod.selling_price_santim - prod.cost_price_santim
+        catalog_margin_pct = calculate_gross_margin_percentage(prod.selling_price_santim, unit_profit_santim)
+        realized_margin_pct = (
+            calculate_gross_margin_percentage(revenue_santim, gross_profit_santim)
+            if revenue_santim > 0
+            else catalog_margin_pct
+        )
+
+        daily_velocity = round(units_sold / window_days, 2)
+        dir_days = round(on_hand / daily_velocity, 1) if daily_velocity > 0 else None
+        is_dead_stock = on_hand > 0 and units_sold == 0
+        trapped_capital_santim = on_hand * prod.cost_price_santim if is_dead_stock else 0
+
+        if on_hand == 0:
+            velocity_status = "OUT_OF_STOCK"
+        elif dir_days is not None and dir_days <= 7:
+            velocity_status = "CRITICAL_LOW"
+        elif dir_days is not None and dir_days <= 14:
+            velocity_status = "LOW_STOCK"
+        elif dir_days is not None and dir_days > 90:
+            velocity_status = "OVERSTOCKED"
+        elif is_dead_stock:
+            velocity_status = "DEAD_STOCK"
+        else:
+            velocity_status = "HEALTHY"
+
+        margin_alert: str | None = None
+        if prod.cost_price_santim > 0 and prod.selling_price_santim < prod.cost_price_santim:
+            margin_alert = "SELLING_BELOW_COST"
+        elif prod.cost_price_santim > 0 and prod.selling_price_santim > 0 and catalog_margin_pct < 5.0:
+            margin_alert = "LOW_MARGIN"
+
+        results.append({
+            "product_id": str(prod.id),
+            "sku": prod.sku,
+            "barcode": prod.barcode,
+            "name": prod.name,
+            "base_uom": prod.base_uom,
+            "category_name": category_name,
+            "cost_price_santim": prod.cost_price_santim,
+            "selling_price_santim": prod.selling_price_santim,
+            "unit_profit_santim": unit_profit_santim,
+            "catalog_margin_percentage": catalog_margin_pct,
+            "on_hand": on_hand,
+            "stock_value_cost_santim": on_hand * prod.cost_price_santim,
+            "stock_value_retail_santim": on_hand * prod.selling_price_santim,
+            "units_sold": units_sold,
+            "revenue_santim": revenue_santim,
+            "cogs_santim": cogs_santim,
+            "gross_profit_santim": gross_profit_santim,
+            "gross_margin_percentage": realized_margin_pct,
+            "daily_velocity": daily_velocity,
+            "days_of_inventory_remaining": dir_days,
+            "is_dead_stock": is_dead_stock,
+            "trapped_capital_santim": trapped_capital_santim,
+            "velocity_status": velocity_status,
+            "margin_alert": margin_alert,
+        })
+
+    results.sort(key=lambda r: (-r["gross_profit_santim"], -r["units_sold"], r["name"]))
+    return results

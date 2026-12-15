@@ -122,10 +122,15 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
         elif host.endswith("cbe.com.et") or "cbe" in lower:
             provider = "cbe"
             receipt_url = candidate_url
+        elif host.endswith("bankofabyssinia.com") or host.endswith("boa.et") or "abyssinia" in lower:
+            provider = "boa"
+            receipt_url = candidate_url
 
     if provider == "unknown":
         if "telebirr" in lower or "ቴሌብር" in clean_text:
             provider = "telebirr"
+        elif "bank of abyssinia" in lower or "abyssinia" in lower or "አቢሲኒያ" in clean_text or re.search(r"\bboa\b", lower):
+            provider = "boa"
         elif "cbe" in lower or "commercial bank" in lower or "ንግድ ባንክ" in clean_text:
             provider = "cbe"
 
@@ -143,9 +148,9 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
             amount_santim = 0
 
     # 2. Extract Reference / Transaction ID
-    # e.g. "Transaction number: 10A8BC99DE", "Txn ID: FT26329XXXXX", "ትራንዛክሽን: 10A8BC99DE"
+    # e.g. "Transaction number: 10A8BC99DE", "Txn ID: FT26329XXXXX", "Ref: BOA99881122", "ትራንዛክሽን: 10A8BC99DE"
     ref_match = re.search(
-        r"(?:Transaction\s+(?:number|ID|no)|Txn\s*ID|Txn\s*no|Txn\s*#|Ref\s*No|Reference\s*No|ትራንዛክሽን|የሂሳብ\s+ቁጥር(?:\/ትራንዛክሽን)?)\s*[:.]?\s*([A-Za-z0-9_-]+)",
+        r"(?:\bTransaction\s+(?:number|ID|no)|\bTxn\s*ID|\bTxn\s*no|\bTxn\s*#|\bRef(?:erence)?\s*(?:No|ID|#)|\bRef(?:erence)?\s*[:.]|ትራንዛክሽን|የሂሳብ\s+ቁጥር(?:\/ትራንዛክሽን)?)\s*[:.]?\s*([A-Za-z0-9_-]+)",
         clean_text,
         re.IGNORECASE,
     )
@@ -160,11 +165,11 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
                 reference = vals[0].strip().upper()
                 break
         if not reference:
-            path_match = re.search(r"/receipt/([A-Za-z0-9_-]{6,36})", parsed_url.path, re.IGNORECASE)
+            path_match = re.search(r"/(?:receipt|slip|trx)/([A-Za-z0-9_-]{6,36})", parsed_url.path, re.IGNORECASE)
             if path_match:
                 reference = path_match.group(1).strip().upper()
         if not reference:
-            token_match = re.search(r"\b((?:FT|TB)[A-Za-z0-9]{6,32})\b", receipt_url, re.IGNORECASE)
+            token_match = re.search(r"\b((?:FT|TB|BOA|ABY)[A-Za-z0-9]{5,32})\b", receipt_url, re.IGNORECASE)
             if token_match:
                 reference = token_match.group(1).strip().upper()
     else:
@@ -178,9 +183,11 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
 
     # Refine provider based on reference prefix if unknown
     if provider == "unknown":
-        if reference.startswith("FT"):
+        if reference.startswith(("BOA", "ABY")):
+            provider = "boa"
+        elif reference.startswith("FT"):
             provider = "cbe"
-        elif reference.startswith("TB") or reference.startswith("10"):
+        elif reference.startswith(("TB", "BTL", "BKL", "10")):
             provider = "telebirr"
 
     # 3. Extract Payer Name & Phone
@@ -233,7 +240,117 @@ def parse_payment_receipt_text(text: str) -> ParsedPaymentReceipt:
 _ALLOWED_EXTERNAL_RECEIPT_HOSTS = {
     "transactioninfo.ethiotelecom.et",
     "apps.cbe.com.et",
+    "cs.bankofabyssinia.com",
+    "bankofabyssinia.com",
 }
+
+
+def extract_canonical_reference(
+    text_or_reference: str,
+    *,
+    fallback_provider: str = "unknown",
+) -> tuple[str, str, bool]:
+    """
+    Extract a normalized uppercase transaction reference ID, provider guess,
+    and whether the input was a structured SMS/QR receipt rather than a bare code.
+    Falls back to the trimmed uppercase input for short manual codes.
+    """
+    clean = text_or_reference.strip()
+    if not clean:
+        raise InvalidReceiptError("Receipt text or reference cannot be empty.")
+    try:
+        parsed = parse_payment_receipt_text(clean)
+        prov = parsed.provider if parsed.provider != "unknown" else fallback_provider
+        has_full_slip = (
+            parsed.amount_santim > 0
+            and not parsed.receipt_url
+            and len(parsed.raw_text) > len(parsed.reference) + 8
+        )
+        return parsed.reference, prov, has_full_slip
+    except InvalidReceiptError:
+        normalized = re.sub(r"\s+", "", clean).upper()
+        if not normalized or len(normalized) < 3:
+            raise InvalidReceiptError("Could not extract a valid transaction reference code.")
+        prov = fallback_provider
+        if prov == "unknown":
+            if normalized.startswith(("BOA", "ABY")):
+                prov = "boa"
+            elif normalized.startswith("FT"):
+                prov = "cbe"
+            elif normalized.startswith(("TB", "BTL", "BKL", "10")):
+                prov = "telebirr"
+        return normalized, prov, False
+
+
+def find_existing_digital_reference(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    reference: str,
+    exclude_payment_line_id: uuid.UUID | None = None,
+) -> PaymentLine | None:
+    """
+    Find any active digital PaymentLine (L1, L2, or L4) for this tenant that has already
+    claimed the given transaction reference ID.
+    """
+    clean_ref = reference.strip().upper()
+    if not clean_ref:
+        return None
+    query = select(PaymentLine).where(
+        PaymentLine.tenant_id == tenant_id,
+        or_(
+            PaymentLine.raw_reference == clean_ref,
+            PaymentLine.source_ref.like(f"%-{clean_ref}"),
+            PaymentLine.source_ref == clean_ref,
+        ),
+        PaymentLine.state.in_(
+            [
+                PaymentState.CONFIRMED.value,
+                PaymentState.PROPOSED.value,
+                PaymentState.ACCEPTED_UNVERIFIED.value,
+            ]
+        ),
+        PaymentLine.evidence_level.in_(
+            [
+                EvidenceLevel.L1.value,
+                EvidenceLevel.L2.value,
+                EvidenceLevel.L4.value,
+            ]
+        ),
+    )
+    if exclude_payment_line_id is not None:
+        query = query.where(PaymentLine.id != exclude_payment_line_id)
+    return session.execute(query).scalars().first()
+
+
+def flag_duplicate_digital_reference(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    reference: str,
+    existing_line: PaymentLine,
+    source: str = "digital_verification",
+) -> str:
+    """Emit an append-only payment.duplicate_flagged event and return the canonical error message."""
+    clean_ref = reference.strip().upper()
+    append_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="payment.duplicate_flagged",
+        aggregate_type="payment_line",
+        aggregate_id=existing_line.id,
+        actor_id=user_id,
+        payload={
+            "attempted_reference": clean_ref,
+            "existing_payment_line_id": str(existing_line.id),
+            "existing_amount_santim": existing_line.amount_santim,
+            "existing_evidence_level": existing_line.evidence_level,
+            "source": source,
+        },
+    )
+    ts_str = existing_line.created_at.strftime("%Y-%m-%d %H:%M UTC") if existing_line.created_at else "earlier"
+    return f"Digital transaction reference '{clean_ref}' has already been verified on {ts_str} — DO NOT RELEASE GOODS."
 
 
 def verify_external_receipt_reference(
@@ -409,38 +526,24 @@ def verify_and_record_digital_receipt(
         else None
     )
 
-    # 1. Deduplication Check across existing PaymentLines (both L2 and L4 confirmed)
-    existing = session.execute(
-        select(PaymentLine).where(
-            PaymentLine.tenant_id == tenant_id,
-            or_(
-                PaymentLine.raw_reference == ref,
-                PaymentLine.source_ref.like(f"%{ref}%"),
-            ),
-            PaymentLine.state == PaymentState.CONFIRMED.value,
-            PaymentLine.evidence_level.in_([EvidenceLevel.L2.value, EvidenceLevel.L4.value]),
-        )
-    ).scalars().first()
+    # 1. Deduplication Check across existing PaymentLines (L1, L2, and L4 active lines)
+    existing = find_existing_digital_reference(
+        session,
+        tenant_id=tenant_id,
+        reference=ref,
+        exclude_payment_line_id=payment_line_id,
+    )
 
-    if existing and (payment_line_id is None or existing.id != payment_line_id):
-        # Flag duplicate attempt (Rule 4)
-        append_event(
+    if existing:
+        msg = flag_duplicate_digital_reference(
             session,
             tenant_id=tenant_id,
-            event_type="payment.duplicate_flagged",
-            aggregate_type="payment_line",
-            aggregate_id=existing.id,
-            actor_id=user_id,
-            payload={
-                "attempted_reference": ref,
-                "existing_payment_line_id": str(existing.id),
-                "existing_amount_santim": existing.amount_santim,
-            },
+            user_id=user_id,
+            reference=ref,
+            existing_line=existing,
+            source="verify_digital",
         )
-        ts_str = existing.created_at.strftime("%Y-%m-%d %H:%M UTC") if existing.created_at else "earlier"
-        raise DuplicatePaymentReferenceError(
-            f"Digital transaction reference '{ref}' has already been verified on {ts_str} — DO NOT RELEASE GOODS."
-        )
+        raise DuplicatePaymentReferenceError(msg)
 
     now_utc = datetime.now(timezone.utc)
     verified_line: PaymentLine | None = None
@@ -525,7 +628,7 @@ def verify_and_record_digital_receipt(
             "reference": ref,
             "amount_santim": verified_line.amount_santim,
             "amount_etb": santim_to_etb(verified_line.amount_santim),
-            "evidence_level": EvidenceLevel.L2.value,
+            "evidence_level": target_evidence,
             "is_auto_matched": is_auto_matched,
             "payer_name": parsed.payer_name,
             "payer_phone": parsed.payer_phone,

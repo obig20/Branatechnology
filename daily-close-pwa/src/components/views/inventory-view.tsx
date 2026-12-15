@@ -34,12 +34,14 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
   const queryClient = useQueryClient()
   const csvInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
+  const [skuFilter, setSkuFilter] = useState<'all' | 'fast' | 'dead' | 'low_margin'>('all')
   const [showProduct, setShowProduct] = useState(false)
   const [receiveProduct, setReceiveProduct] = useState<Record<string, unknown> | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   const inventory = useQuery({ queryKey: ['inventory-dashboard'], queryFn: () => apiRequest('/api/v1/inventory/dashboard'), retry: false })
   const productsQuery = useQuery({ queryKey: ['inventory-products'], queryFn: () => apiRequest('/api/v1/inventory/products'), retry: false })
+  const skuAnalyticsQuery = useQuery({ queryKey: ['inventory-sku-analytics'], queryFn: () => apiRequest('/api/v1/inventory/sku-analytics?days=30'), enabled: canSeeCost, retry: false })
   const warehousesQuery = useQuery({ queryKey: ['inventory-warehouses'], queryFn: () => apiRequest('/api/v1/inventory/warehouses'), retry: false })
   const suppliersQuery = useQuery({ queryKey: ['inventory-suppliers'], queryFn: () => apiRequest('/api/v1/inventory/suppliers'), enabled: canSeeCost, retry: false })
 
@@ -48,17 +50,38 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
   const primaryWarehouse = warehouses.find((entry) => Boolean((entry as Record<string, unknown>)?.is_primary)) ?? warehouses[0]
   const warehouseId = readText((primaryWarehouse && typeof primaryWarehouse === 'object' ? primaryWarehouse : {}) as Record<string, unknown>, 'id', 'warehouse_id', 'warehouseId')
   const products = asArray(productsQuery.data, 'products', 'items')
+  const skuAnalyticsMap = useMemo(() => {
+    const map = new Map<string, Record<string, unknown>>()
+    for (const entry of asArray(skuAnalyticsQuery.data, 'skus')) {
+      const r = asRecord(entry)
+      const pid = readText(r, 'product_id', 'id')
+      if (pid) map.set(pid, r)
+    }
+    return map
+  }, [skuAnalyticsQuery.data])
+  const skuSummary = asRecord(asRecord(skuAnalyticsQuery.data).summary)
 
   const filtered = useMemo(() => products.filter((item) => {
     const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
     const term = search.trim().toLowerCase()
-    return !term || [readText(row, 'name'), readText(row, 'sku'), readText(row, 'barcode')].some((value) => value?.toLowerCase().includes(term))
-  }), [products, search])
+    const matchesText = !term || [readText(row, 'name'), readText(row, 'sku'), readText(row, 'barcode')].some((value) => value?.toLowerCase().includes(term))
+    if (!matchesText) return false
+    const pid = readText(row, 'id', 'productId') ?? ''
+    const analytics = skuAnalyticsMap.get(pid)
+    const isDead = Boolean(analytics?.is_dead_stock ?? row.is_dead_stock)
+    const velocity = readNumber(analytics ?? row, 'daily_velocity') ?? 0
+    const marginPct = readNumber(analytics ?? row, 'gross_margin_percentage', 'realized_margin_percentage_30d') ?? 0
+    if (skuFilter === 'dead') return isDead
+    if (skuFilter === 'fast') return velocity > 0
+    if (skuFilter === 'low_margin') return marginPct < 10
+    return true
+  }), [products, search, skuAnalyticsMap, skuFilter])
 
   const invalidateInventory = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['inventory-dashboard'] }),
       queryClient.invalidateQueries({ queryKey: ['inventory-products'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-sku-analytics'] }),
       queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard-today'] }),
     ])
@@ -180,8 +203,24 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
           <Search aria-hidden="true" />
           <input aria-label={t('searchInventory', language)} placeholder={t('searchInventory', language)} value={search} onChange={(event) => setSearch(event.target.value)} />
         </label>
-        <span className="muted-count">{products.length} products</span>
+        {canSeeCost && (
+          <div className="tab-strip" role="group" aria-label="SKU analytics filter">
+            <button type="button" className={`tab-pill${skuFilter === 'all' ? ' is-active' : ''}`} onClick={() => setSkuFilter('all')}>All ({products.length})</button>
+            <button type="button" className={`tab-pill${skuFilter === 'fast' ? ' is-active' : ''}`} onClick={() => setSkuFilter('fast')}>Fast Moving</button>
+            <button type="button" className={`tab-pill${skuFilter === 'dead' ? ' is-active' : ''}`} onClick={() => setSkuFilter('dead')}>Dead Stock ({readNumber(skuSummary, 'dead_stock_count') ?? 0})</button>
+            <button type="button" className={`tab-pill${skuFilter === 'low_margin' ? ' is-active' : ''}`} onClick={() => setSkuFilter('low_margin')}>Margin &lt; 10%</button>
+          </div>
+        )}
+        <span className="muted-count">{filtered.length} SKUs</span>
       </div>
+
+      {canSeeCost && skuAnalyticsQuery.data != null && (
+        <div className="repayment-balance" style={{ marginBottom: 10 }}>
+          <span>30d Gross Profit: <strong>{formatEtb((readNumber(skuSummary, 'total_gross_profit_santim') ?? 0) / 100, language)}</strong></span>
+          <span>Dead Stock SKUs: <strong>{readNumber(skuSummary, 'dead_stock_count') ?? 0}</strong></span>
+          <span>Trapped Capital: <strong>{formatEtb((readNumber(skuSummary, 'total_trapped_capital_santim') ?? 0) / 100, language)}</strong></span>
+        </div>
+      )}
 
       <Panel className="table-panel">
         {filtered.length ? (
@@ -195,12 +234,18 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
                   <th>{t('stock', language)}</th>
                   <th>{t('price', language)}</th>
                   {canSeeCost && <th>{t('cost', language)}</th>}
+                  {canSeeCost && <th>30d Sold</th>}
+                  {canSeeCost && <th>30d Profit</th>}
+                  {canSeeCost && <th>Margin %</th>}
+                  {canSeeCost && <th>Velocity</th>}
                   {canSeeCost && <th aria-label="Actions" />}
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((item, index) => {
                   const row = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                  const pid = readText(row, 'id', 'productId') ?? ''
+                  const analytics = skuAnalyticsMap.get(pid)
                   const sellingSantim = readNumber(row, 'selling_price_santim', 'sellingPriceSantim')
                   const selling = sellingSantim != null ? sellingSantim / 100 : readNumber(row, 'sellingPriceEtb', 'sellingPrice')
                   const costSantim = readNumber(row, 'cost_price_santim', 'costPriceSantim')
@@ -208,8 +253,15 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
                   const quantity = readNumber(row, 'total_on_hand', 'quantity', 'onHand', 'stockOnHand', 'stock')
                   const minLevel = readNumber(row, 'min_stock_level', 'reorderLevel', 'lowStockThreshold') ?? 0
                   const isLow = quantity != null && minLevel > 0 && quantity <= minLevel
+                  const unitsSold = readNumber(analytics ?? row, 'units_sold', 'units_sold_30d') ?? 0
+                  const grossProfitSantim = readNumber(analytics ?? row, 'gross_profit_santim', 'gross_profit_santim_30d') ?? 0
+                  const marginPct = readNumber(analytics ?? row, 'gross_margin_percentage', 'realized_margin_percentage_30d') ?? 0
+                  const dailyVelocity = readNumber(analytics ?? row, 'daily_velocity') ?? 0
+                  const velStatus = readText(analytics ?? row, 'velocity_status') ?? (quantity === 0 ? 'OUT_OF_STOCK' : 'HEALTHY')
+                  const isDead = Boolean(analytics?.is_dead_stock ?? row.is_dead_stock)
+                  const statusTone = velStatus === 'OUT_OF_STOCK' || velStatus === 'CRITICAL_LOW' ? 'danger' : isDead || velStatus === 'LOW_STOCK' || velStatus === 'DEAD_STOCK' ? 'warning' : 'good'
                   return (
-                    <tr key={String(row.id ?? row.productId ?? index)}>
+                    <tr key={pid || String(index)}>
                       <td>
                         <div className="product-cell">
                           <span className="product-avatar"><Boxes /></span>
@@ -224,6 +276,10 @@ export function InventoryView({ language, canSeeCost }: { language: Language; ca
                       <td><StatusChip tone={isLow ? 'warning' : 'neutral'}>{quantity ?? '—'}</StatusChip></td>
                       <td className="table-primary">{formatEtb(selling, language)}</td>
                       {canSeeCost && <td>{formatEtb(cost, language)}</td>}
+                      {canSeeCost && <td>{unitsSold} <small>({dailyVelocity}/d)</small></td>}
+                      {canSeeCost && <td className="table-primary">{formatEtb(grossProfitSantim / 100, language)}</td>}
+                      {canSeeCost && <td><StatusChip tone={marginPct < 5 ? 'danger' : marginPct >= 20 ? 'good' : 'warning'}>{marginPct}%</StatusChip></td>}
+                      {canSeeCost && <td><StatusChip tone={statusTone}>{velStatus.replaceAll('_', ' ')}</StatusChip></td>}
                       {canSeeCost && (
                         <td>
                           <Button variant="outline" size="sm" onClick={() => setReceiveProduct(row)}>

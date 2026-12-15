@@ -1,21 +1,22 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownLeft, ArrowUpRight, MessageCircle, Plus, Search, SlidersHorizontal, Truck, Wallet } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ArrowDownLeft, ArrowUpRight, Camera, MessageCircle, Plus, Search, SlidersHorizontal, Truck, Wallet } from 'lucide-react'
+import { useCallback, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Button } from '@/components/ui/button'
-import { EmptyState, ErrorState, LoadingState, Modal, PageIntro, Panel, StatusChip, useOnline } from '@/components/shared'
+import { EmptyState, ErrorState, LoadingState, Modal, PageIntro, Panel, ScannerPanel, StatusChip, useOnline } from '@/components/shared'
 import { ApiError, apiRequest, asArray, asRecord, formatEtb, readNumber, readText } from '@/lib/api'
-import { enqueueOperation } from '@/lib/offline/database'
+import { checkLocalDuplicateReference, enqueueOperation, recordUsedDigitalReferences, updateOutbox, type PendingReceiptVerification } from '@/lib/offline/database'
+import { parseDigitalReceipt } from '@/lib/offline/receipt-parser'
 import { normalizeEthiopianPhone } from '@/printer'
 import { t, type Language } from '@/lib/i18n'
 
 const customerSchema = z.object({ name: z.string().min(2), phone: z.string().min(6), creditLimit: z.number().positive() })
 const supplierSchema = z.object({ name: z.string().min(2), phone: z.string().optional(), tinNumber: z.string().optional(), leadTimeDays: z.number().int().min(1).max(365), paymentTermsDays: z.number().int().min(0).max(365) })
-const repaymentSchema = z.object({ amount: z.number().positive(), method: z.enum(['cash', 'telebirr', 'cbe_birr']), reference: z.string().optional() })
+const repaymentSchema = z.object({ amount: z.number().positive(), method: z.enum(['cash', 'telebirr', 'cbe_birr', 'boa']), reference: z.string().optional() })
 const creditLimitSchema = z.object({ creditLimit: z.number().nonnegative() })
 
 type CustomerValues = z.infer<typeof customerSchema>
@@ -112,22 +113,79 @@ export function CreditView({ language, shopName = 'Daily Close', canManageCredit
 
   const repayment = useMutation({
     mutationFn: async (variables: { customerId: string; customerName: string; customerPhone?: string; values: RepaymentValues; idempotencyKey: string }) => {
+      const isDigital = variables.values.method !== 'cash'
+      const rawRef = variables.values.reference?.trim() ?? ''
+      const parsed = isDigital && rawRef ? parseDigitalReceipt(rawRef, variables.values.method as 'telebirr' | 'cbe_birr' | 'boa') : null
+      const canonicalRef = parsed?.reference ?? rawRef
+
+      if (isDigital && canonicalRef) {
+        const dup = await checkLocalDuplicateReference(canonicalRef)
+        if (dup) {
+          throw new ApiError(`Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`, 409)
+        }
+      }
+
       const payload = {
         idempotencyKey: variables.idempotencyKey,
         shopId: variables.customerId,
         amount: variables.values.amount,
         paymentMethod: variables.values.method,
-        ...(variables.values.reference?.trim() ? { reference: variables.values.reference.trim() } : {}),
+        ...(canonicalRef ? { reference: canonicalRef } : {}),
       }
+      const offlinePayload = {
+        ...payload,
+        ...(isDigital ? { pendingVerification: true } : {}),
+      }
+      const pendingVerifications: PendingReceiptVerification[] = isDigital && canonicalRef
+        ? [{
+            paymentMethod: variables.values.method,
+            reference: canonicalRef,
+            rawText: rawRef || canonicalRef,
+            expectedAmountEtb: variables.values.amount,
+            status: online ? 'verified' : 'pending_verification',
+          }]
+        : []
+
       try {
+        const result = await apiRequest('/api/v1/credits/repayments', { method: 'POST', body: JSON.stringify(payload) })
+        if (pendingVerifications.length) {
+          const lineId = readText(asRecord(result), 'paymentLineId', 'repaymentId') ?? undefined
+          await recordUsedDigitalReferences(
+            pendingVerifications.map((pv) => ({
+              reference: pv.reference,
+              provider: pv.paymentMethod,
+              amountSantim: Math.round(pv.expectedAmountEtb * 100),
+              operationId: variables.idempotencyKey,
+              status: 'verified',
+              paymentLineId: lineId,
+            })),
+          )
+        }
         return {
           status: 'confirmed' as const,
-          result: await apiRequest('/api/v1/credits/repayments', { method: 'POST', body: JSON.stringify(payload) }),
+          result,
           payload,
         }
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 0) && online) throw error
-        await enqueueOperation({ kind: 'repayment', idempotencyKey: variables.idempotencyKey, payload })
+        const saved = await enqueueOperation({
+          kind: 'repayment',
+          idempotencyKey: variables.idempotencyKey,
+          payload: offlinePayload,
+          ...(pendingVerifications.length ? { pendingVerifications } : {}),
+        })
+        if (pendingVerifications.length) {
+          await updateOutbox({ ...saved, status: 'pending', pendingVerifications })
+          await recordUsedDigitalReferences(
+            pendingVerifications.map((pv) => ({
+              reference: pv.reference,
+              provider: pv.paymentMethod,
+              amountSantim: Math.round(pv.expectedAmountEtb * 100),
+              operationId: saved.id,
+              status: 'pending_verification',
+            })),
+          )
+        }
         return { status: 'pending' as const, result: null, payload }
       }
     },
@@ -378,6 +436,8 @@ function CreditLimitModal({ customer, language, isSaving, error, onClose, onSave
 function RepaymentModal({ customer, language, isSaving, error, online, onClose, onSave }: { customer: Record<string, unknown>; language: Language; isSaving: boolean; error: unknown; online: boolean; onClose: () => void; onSave: (values: RepaymentValues) => void }) {
   const [verifiedKey, setVerifiedKey] = useState('')
   const [verificationMessage, setVerificationMessage] = useState('')
+  const [localDupMsg, setLocalDupMsg] = useState('')
+  const [showScanner, setShowScanner] = useState(false)
   const form = useForm<RepaymentValues>({ resolver: zodResolver(repaymentSchema), defaultValues: { amount: 0, method: 'cash', reference: '' } })
   const amount = form.watch('amount')
   const method = form.watch('method')
@@ -386,25 +446,77 @@ function RepaymentModal({ customer, language, isSaving, error, online, onClose, 
   const balanceSantim = readNumber(customer, 'outstandingBalanceSantim', 'balanceDueSantim')
   const balance = balanceSantim != null ? balanceSantim / 100 : readNumber(customer, 'owed', 'outstandingBalanceEtb', 'balanceDueEtb', 'balanceDue')
 
+  const checkReferenceLocally = useCallback(async (val: string, activeMethod: RepaymentValues['method']) => {
+    setLocalDupMsg('')
+    if (activeMethod === 'cash' || !val.trim()) return
+    const dup = await checkLocalDuplicateReference(val)
+    if (dup) {
+      const msg = `Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`
+      setLocalDupMsg(msg)
+      setVerificationMessage(msg)
+      return
+    }
+    const parsed = parseDigitalReceipt(val, activeMethod as 'telebirr' | 'cbe_birr' | 'boa')
+    if (!online && parsed) {
+      setVerificationMessage(`Offline queue ready (${parsed.provider.toUpperCase()} · Ref ${parsed.reference}). Will verify on reconnect.`)
+    }
+  }, [online])
+
   const verifyDigital = useMutation({
-    mutationFn: (variables: { key: string; receipt: string; amount: number }) => apiRequest('/api/v1/payments/verify-digital', {
-      method: 'POST',
-      body: JSON.stringify({ receiptTextOrReference: variables.receipt, expectedAmountEtb: variables.amount }),
-    }),
+    mutationFn: async (variables: { key: string; receipt: string; amount: number }) => {
+      const dup = await checkLocalDuplicateReference(variables.receipt)
+      if (dup) {
+        throw new ApiError(`Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`, 409)
+      }
+      return apiRequest('/api/v1/payments/verify-digital', {
+        method: 'POST',
+        body: JSON.stringify({ receiptTextOrReference: variables.receipt, expectedAmountEtb: variables.amount }),
+      })
+    },
     onSuccess: (result, variables) => {
+      setLocalDupMsg('')
       const level = readText(asRecord(result), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase()
       if (level === 'L2') { setVerifiedKey(variables.key); setVerificationMessage('L2 receipt confirmed by the server.') }
       else setVerificationMessage(level === 'L4' || level === 'PENDING' ? 'Receipt is pending review; it is not verified yet.' : `Receipt status: ${level ?? 'unconfirmed'}.`)
     },
-    onError: (verifyError) => setVerificationMessage(verifyError instanceof ApiError && verifyError.status === 409 ? 'Duplicate receipt detected. No repayment has been recorded.' : verifyError instanceof Error ? verifyError.message : 'Receipt verification failed.'),
+    onError: (verifyError) => setVerificationMessage(verifyError instanceof ApiError && verifyError.status === 409 ? verifyError.message : verifyError instanceof Error ? verifyError.message : 'Receipt verification failed.'),
   })
   const verificationLevel = readText(asRecord(verifyDigital.data), 'evidenceLevel', 'verificationLevel', 'level', 'status')?.toUpperCase()
-  const duplicateReceipt = (verifyDigital.error instanceof ApiError && verifyDigital.error.status === 409) || verificationLevel === 'DUPLICATE'
-  const canSubmit = method === 'cash' || (online && verifiedKey === verificationKey)
+  const duplicateReceipt = Boolean(localDupMsg) || (verifyDigital.error instanceof ApiError && verifyDigital.error.status === 409) || verificationLevel === 'DUPLICATE'
+  const parsedOfflineDigital = method !== 'cash' ? parseDigitalReceipt(reference, method as 'telebirr' | 'cbe_birr' | 'boa') : null
+  const canSubmit = !duplicateReceipt && (method === 'cash' || (online ? verifiedKey === verificationKey : Boolean(parsedOfflineDigital)))
 
-  const submit = form.handleSubmit((values) => {
+  const handleScan = useCallback((value: string) => {
+    form.setValue('reference', value)
+    setVerifiedKey('')
+    const parsed = parseDigitalReceipt(value, method === 'cash' ? undefined : (method as 'telebirr' | 'cbe_birr' | 'boa'))
+    if (parsed?.amountEtb && (!amount || amount <= 0)) {
+      form.setValue('amount', parsed.amountEtb)
+    }
+    setShowScanner(false)
+    void checkReferenceLocally(value, method)
+  }, [amount, checkReferenceLocally, form, method])
+  const closeScanner = useCallback(() => setShowScanner(false), [])
+
+  const submit = form.handleSubmit(async (values) => {
     if (balance != null && balance > 0 && values.amount > balance) { form.setError('amount', { message: 'Repayment cannot exceed the current balance.' }); return }
-    if (values.method !== 'cash' && (!online || verifiedKey !== verificationKey)) { setVerificationMessage('Verify this digital receipt at L2 before recording the repayment.'); return }
+    if (values.method !== 'cash') {
+      const dup = await checkLocalDuplicateReference(values.reference ?? '')
+      if (dup) {
+        const msg = `Duplicate receipt reference '${dup.reference}' already used on this device — DO NOT RELEASE GOODS.`
+        setLocalDupMsg(msg)
+        setVerificationMessage(msg)
+        return
+      }
+      if (online && verifiedKey !== verificationKey) {
+        setVerificationMessage('Verify this digital receipt at L2 before recording the repayment.')
+        return
+      }
+      if (!online && !parseDigitalReceipt(values.reference ?? '', values.method as 'telebirr' | 'cbe_birr' | 'boa')) {
+        setVerificationMessage('Scan a receipt QR code or enter a valid transaction reference.')
+        return
+      }
+    }
     onSave(values)
   })
 
@@ -413,25 +525,29 @@ function RepaymentModal({ customer, language, isSaving, error, online, onClose, 
       <form className="form-stack" onSubmit={submit}>
         <div className="repayment-balance"><span>Current balance</span><strong>{formatEtb(balance, language)}</strong></div>
         <label className="form-field"><span>{t('amount', language)}</span><input type="number" min="0.01" step="0.01" max={balance && balance > 0 ? balance : undefined} {...form.register('amount', { valueAsNumber: true, onChange: () => setVerifiedKey('') })} />{form.formState.errors.amount && <small>{form.formState.errors.amount.message ?? 'Enter a positive amount.'}</small>}</label>
-        <label className="form-field"><span>{t('paymentMethod', language)}</span><select {...form.register('method', { onChange: () => setVerifiedKey('') })}><option value="cash">Cash</option><option value="telebirr">Telebirr</option><option value="cbe_birr">CBE Birr</option></select></label>
-        <label className="form-field"><span>Receipt reference {method === 'cash' && <small>(optional)</small>}</span><input {...form.register('reference', { onChange: () => setVerifiedKey('') })} /></label>
+        <label className="form-field"><span>{t('paymentMethod', language)}</span><select {...form.register('method', { onChange: (e) => { setVerifiedKey(''); void checkReferenceLocally(reference, e.target.value as RepaymentValues['method']) } })}><option value="cash">Cash</option><option value="telebirr">Telebirr</option><option value="cbe_birr">CBE Birr</option><option value="boa">Bank of Abyssinia (BOA)</option></select></label>
+        <label className="form-field"><span>Receipt QR / SMS / reference {method === 'cash' && <small>(optional)</small>}</span><input {...form.register('reference', { onChange: (e) => { setVerifiedKey(''); void checkReferenceLocally(e.target.value, method) } })} /></label>
         {method !== 'cash' && (
           <div className="digital-verify">
             <div className="row-actions" style={{ justifyContent: 'flex-start' }}>
-              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_TELEBIRR); form.setValue('amount', 1250); setVerifiedKey('') }}>Sample 127 Telebirr</Button>
-              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_CBE); form.setValue('amount', 2400); setVerifiedKey('') }}>Sample CBE SMS</Button>
+              <Button type="button" size="xs" variant="outline" onClick={() => setShowScanner(true)}><Camera data-icon="inline-start" />Scan QR</Button>
+              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_TELEBIRR); form.setValue('amount', 1250); setVerifiedKey(''); void checkReferenceLocally(SAMPLE_SMS_TELEBIRR, method) }}>Sample 127 Telebirr</Button>
+              <Button type="button" size="xs" variant="outline" onClick={() => { form.setValue('reference', SAMPLE_SMS_CBE); form.setValue('amount', 2400); setVerifiedKey(''); void checkReferenceLocally(SAMPLE_SMS_CBE, method) }}>Sample CBE SMS</Button>
             </div>
-            <Button type="button" variant="outline" onClick={() => verifyDigital.mutate({ key: verificationKey, receipt: reference.trim(), amount: Number(amount) })} disabled={!online || verifyDigital.isPending || !reference.trim() || Number(amount) <= 0}>
-              {verifyDigital.isPending ? 'Verifying…' : 'Verify digital receipt'}
-            </Button>
-            <span className="form-hint">A digital repayment is recorded only after an L2 verification.</span>
+            {online && (
+              <Button type="button" variant="outline" onClick={() => verifyDigital.mutate({ key: verificationKey, receipt: reference.trim(), amount: Number(amount) })} disabled={verifyDigital.isPending || !reference.trim() || Number(amount) <= 0 || Boolean(localDupMsg)}>
+                {verifyDigital.isPending ? 'Verifying…' : 'Verify digital receipt'}
+              </Button>
+            )}
+            <span className="form-hint">{online ? 'A digital repayment is recorded after L2 verification.' : 'Offline mode: scanned reference will be locked locally and verified on reconnect.'}</span>
           </div>
         )}
         {verificationMessage && <p className={duplicateReceipt ? 'form-error' : 'form-hint'} role={duplicateReceipt ? 'alert' : 'status'}>{verificationMessage}</p>}
-        {!online && <p className="form-hint">Cash repayments can be queued offline. The server balance will change only after confirmation.</p>}
+        {!online && <p className="form-hint">Offline repayments are queued locally; server balance reconciles upon sync.</p>}
         {error != null && <p className="form-error" role="alert">{(error as Error).message}</p>}
         <div className="modal-actions"><Button type="button" variant="outline" onClick={onClose}>{t('cancel', language)}</Button><Button type="submit" disabled={isSaving || !canSubmit}>{isSaving ? 'Saving…' : t('recordRepayment', language)}</Button></div>
       </form>
+      {showScanner && <ScannerPanel onResult={handleScan} onClose={closeScanner} />}
     </Modal>
   )
 }
@@ -439,7 +555,13 @@ function RepaymentModal({ customer, language, isSaving, error, online, onClose, 
 function RepaymentReceiptModal({ receipt, shopName, language, onClose }: { receipt: RepaymentReceiptData; shopName: string; language: Language; onClose: () => void }) {
   const waPhone = normalizeEthiopianPhone(receipt.customerPhone) ?? ''
   const recorded = receipt.status === 'confirmed'
-  const method = receipt.method === 'telebirr' ? 'Telebirr / ቴሌብር' : receipt.method === 'cbe_birr' ? 'CBE Birr / ሲቢኢ ብር' : 'Cash / ጥሬ ገንዘብ'
+  const method = receipt.method === 'telebirr'
+    ? 'Telebirr / ቴሌብር'
+    : receipt.method === 'cbe_birr'
+      ? 'CBE Birr / ሲቢኢ ብር'
+      : receipt.method === 'boa'
+        ? 'Bank of Abyssinia / አቢሲኒያ ባንክ'
+        : 'Cash / ጥሬ ገንዘብ'
   const referenceLine = receipt.reference
     ? `Reference / ማጣቀሻ: ${receipt.reference}`
     : `Request ID / የጥያቄ መለያ: ${receipt.requestId}`

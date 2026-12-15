@@ -59,6 +59,7 @@ from app.api.v1.schemas import (
     POSCatalogSyncOut,
     POSCheckoutIn,
     POSCheckoutOut,
+    POSPaymentLineOut,
     POSProductLookupOut,
     POSVoidIn,
     POSVoidOut,
@@ -901,7 +902,11 @@ def _execute_repayment(
             idempotency_key=body.idempotencyKey,
             reference=body.reference,
             notes=body.notes,
+            pending_verification=body.pendingVerification,
         )
+    except DuplicatePaymentReferenceError as exc:
+        session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     except DuplicateRepaymentError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     except RetailerNotFoundError as exc:
@@ -927,6 +932,9 @@ def _execute_repayment(
             for a in result.allocations
         ],
         customerOutstandingEtb=santim_to_etb(result.total_customer_outstanding_santim),
+        paymentLineId=str(result.repayment_id),
+        evidenceLevel=result.evidence_level,
+        reference=result.reference,
     )
 
 
@@ -1171,6 +1179,7 @@ def pos_checkout(
                 payment_method=t.paymentMethod,
                 amount_santim=amt_santim,
                 reference=t.reference,
+                pending_verification=t.pendingVerification,
             )
         )
 
@@ -1220,11 +1229,22 @@ def pos_checkout(
             cashEtb=santim_to_etb(result.tenders.cash_santim),
             telebirrEtb=santim_to_etb(result.tenders.telebirr_santim),
             cbeEtb=santim_to_etb(result.tenders.cbe_santim),
+            boaEtb=santim_to_etb(result.tenders.boa_santim),
             creditEtb=santim_to_etb(result.tenders.credit_santim),
         ),
         creditRemainingEtb=santim_to_etb(result.credit_remaining_santim),
         itemsCount=result.items_count,
         isIdempotentReplay=result.is_idempotent_replay,
+        paymentLines=[
+            POSPaymentLineOut(
+                paymentLineId=str(pl.payment_line_id),
+                paymentMethod=pl.payment_method,
+                reference=pl.reference,
+                evidenceLevel=pl.evidence_level,
+                amountEtb=santim_to_etb(pl.amount_santim),
+            )
+            for pl in result.payment_lines
+        ],
     )
 
 
@@ -1483,6 +1503,7 @@ def get_daily_close_preview_endpoint(
         expectedCashEtb=santim_to_etb(preview.expected_cash_santim),
         expectedTelebirrEtb=santim_to_etb(preview.expected_telebirr_santim),
         expectedCbeEtb=santim_to_etb(preview.expected_cbe_santim),
+        expectedBoaEtb=santim_to_etb(preview.expected_boa_santim),
         digitalL2VerifiedCount=preview.digital_l2_verified_count,
         digitalUnverifiedCount=preview.digital_unverified_count,
         creditIssuedEtb=santim_to_etb(preview.credit_issued_santim),
@@ -1561,6 +1582,7 @@ def submit_daily_close_endpoint(
         cashVarianceEtb=santim_to_etb(result.cash_variance_santim),
         expectedTelebirrEtb=santim_to_etb(result.expected_telebirr_santim),
         expectedCbeEtb=santim_to_etb(result.expected_cbe_santim),
+        expectedBoaEtb=santim_to_etb(result.expected_boa_santim),
         creditIssuedEtb=santim_to_etb(result.credit_issued_santim),
         creditRepaidEtb=santim_to_etb(result.credit_repaid_santim),
         netReceivablesDeltaEtb=santim_to_etb(result.net_receivables_delta_santim),

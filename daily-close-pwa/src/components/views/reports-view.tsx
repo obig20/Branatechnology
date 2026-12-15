@@ -120,6 +120,7 @@ export function ReportsView({ language, canSeeCost, canAudit, shopName }: {
   const invRec = asRecord(asRecord(invDashboard.data).kpis)
   const auditRec = asRecord(leakageAudit.data)
   const prodProfit = asArray(profitability.data, 'products')
+  const skuOverview = asArray(profitability.data, 'sku_overview')
   const catProfit = asArray(profitability.data, 'categories')
   const velRows = asArray(velocity.data, 'sales_velocity')
   const deadRows = asArray(deadStock.data, 'dead_stock')
@@ -312,23 +313,28 @@ export function ReportsView({ language, canSeeCost, canAudit, shopName }: {
           </Panel>
 
           <Panel className="table-panel">
-            <div className="panel-heading"><div><p className="eyebrow">BUYING &amp; MARGIN</p><h2>Product Profit Table ({startDate} → {shiftDate})</h2></div></div>
-            {profitability.isPending ? <LoadingState label="Computing product margins…" /> : prodProfit.length ? (
+            <div className="panel-heading"><div><p className="eyebrow">BUYING &amp; MARGIN</p><h2>SKU Profitability &amp; Velocity ({startDate} → {shiftDate})</h2></div></div>
+            {profitability.isPending ? <LoadingState label="Computing product margins…" /> : (skuOverview.length || prodProfit.length) ? (
               <div className="table-wrap">
                 <table className="data-table">
-                  <thead><tr><th>Product</th><th>Units</th><th>Revenue</th><th>COGS</th><th>Gross Profit</th><th>Margin %</th></tr></thead>
+                  <thead><tr><th>Product</th><th>Units</th><th>Velocity</th><th>Revenue</th><th>COGS</th><th>Gross Profit</th><th>Margin %</th><th>Status</th></tr></thead>
                   <tbody>
-                    {prodProfit.map((item, idx) => {
+                    {(skuOverview.length ? skuOverview : prodProfit).map((item, idx) => {
                       const r = item as Record<string, unknown>
                       const pct = readNumber(r, 'gross_margin_percentage') ?? 0
+                      const vel = readNumber(r, 'daily_velocity')
+                      const isDead = Boolean(r.is_dead_stock)
+                      const velStatus = readText(r, 'velocity_status') ?? (isDead ? 'DEAD_STOCK' : 'HEALTHY')
                       return (
                         <tr key={readText(r, 'product_id', 'sku') ?? String(idx)}>
                           <td className="table-primary">{readText(r, 'name') ?? '—'}<small style={{ display: 'block' }}>{readText(r, 'sku') ?? ''}</small></td>
                           <td>{readNumber(r, 'units_sold') ?? 0}</td>
+                          <td>{vel != null ? `${vel}/day` : '—'}</td>
                           <td>{formatEtb((readNumber(r, 'revenue_santim') ?? 0) / 100, language)}</td>
                           <td>{formatEtb((readNumber(r, 'cogs_santim') ?? 0) / 100, language)}</td>
                           <td className="table-primary">{formatEtb((readNumber(r, 'gross_profit_santim') ?? 0) / 100, language)}</td>
                           <td><StatusChip tone={pct < 5 ? 'danger' : pct >= 20 ? 'good' : 'warning'}>{pct}%</StatusChip></td>
+                          <td><StatusChip tone={isDead || velStatus === 'CRITICAL_LOW' || velStatus === 'OUT_OF_STOCK' ? 'warning' : 'good'}>{velStatus.replaceAll('_', ' ')}</StatusChip></td>
                         </tr>
                       )
                     })}

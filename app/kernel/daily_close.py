@@ -64,6 +64,7 @@ class DailyClosePreview:
     total_expenses_santim: int = 0
     voided_cash_refunds_santim: int = 0
     expense_breakdown_santim: dict[str, int] | None = None
+    expected_boa_santim: int = 0
 
 
 @dataclass
@@ -84,6 +85,7 @@ class DailyCloseResult:
     closed_at: datetime
     total_expenses_santim: int = 0
     voided_cash_refunds_santim: int = 0
+    expected_boa_santim: int = 0
 
 
 def get_daily_close_preview(
@@ -127,6 +129,7 @@ def get_daily_close_preview(
     cash_santim = 0
     telebirr_santim = 0
     cbe_santim = 0
+    boa_santim = 0
     l2_count = 0
     unverified_count = 0
 
@@ -136,6 +139,12 @@ def get_daily_close_preview(
             cash_santim += pl.amount_santim
         elif "TELEBIRR" in ref_text or "TB" in ref_text:
             telebirr_santim += pl.amount_santim
+            if pl.evidence_level == EvidenceLevel.L2.value:
+                l2_count += 1
+            else:
+                unverified_count += 1
+        elif "BOA" in ref_text or "ABYSSINIA" in ref_text:
+            boa_santim += pl.amount_santim
             if pl.evidence_level == EvidenceLevel.L2.value:
                 l2_count += 1
             else:
@@ -230,6 +239,7 @@ def get_daily_close_preview(
         total_expenses_santim=total_expenses_santim,
         voided_cash_refunds_santim=prior_day_void_cash_refunds_santim,
         expense_breakdown_santim=expense_breakdown_santim,
+        expected_boa_santim=boa_santim,
     )
 
 
@@ -305,6 +315,7 @@ def submit_daily_close(
             "cash_variance_santim": variance_santim,
             "expected_telebirr_santim": preview.expected_telebirr_santim,
             "expected_cbe_santim": preview.expected_cbe_santim,
+            "expected_boa_santim": preview.expected_boa_santim,
             "digital_l2_verified_count": preview.digital_l2_verified_count,
             "digital_unverified_count": preview.digital_unverified_count,
             "credit_issued_santim": preview.credit_issued_santim,
@@ -335,4 +346,5 @@ def submit_daily_close(
         closed_at=now_utc,
         total_expenses_santim=preview.total_expenses_santim,
         voided_cash_refunds_santim=preview.voided_cash_refunds_santim,
+        expected_boa_santim=preview.expected_boa_santim,
     )

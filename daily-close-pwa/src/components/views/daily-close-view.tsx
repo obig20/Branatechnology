@@ -207,6 +207,7 @@ export function DailyCloseView({ language }: { language: Language }) {
           <h2>End-of-day totals</h2>
           <div className="channel-total"><span>Telebirr</span><strong>{formatEtb(santimOrEtb(breakdown, ['expectedTelebirrSantim'], ['expectedTelebirrEtb', 'telebirrEtb']), language)}</strong></div>
           <div className="channel-total"><span>CBE Birr</span><strong>{formatEtb(santimOrEtb(breakdown, ['expectedCbeSantim'], ['expectedCbeEtb', 'cbeBirrEtb']), language)}</strong></div>
+          <div className="channel-total"><span>Bank of Abyssinia (BOA)</span><strong>{formatEtb(santimOrEtb(breakdown, ['expectedBoaSantim'], ['expectedBoaEtb', 'boaEtb']) ?? 0, language)}</strong></div>
           <div className="channel-total"><span>Credit issued</span><strong>{formatEtb(santimOrEtb(breakdown, ['creditIssuedSantim'], ['creditIssuedEtb', 'creditEtb']), language)}</strong></div>
           <div className="channel-total"><span>L2 Verified / Unverified</span><strong>{readNumber(record, 'digitalL2VerifiedCount') ?? 0} / {readNumber(record, 'digitalUnverifiedCount') ?? 0}</strong></div>
           <div className="close-note"><AlertTriangle /><p>Only submit after counting the physical drawer. The server record carries an idempotency key.</p></div>

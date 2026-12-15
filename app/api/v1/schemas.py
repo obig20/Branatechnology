@@ -114,6 +114,7 @@ class RepaymentIn(BaseModel):
     idempotencyKey: str = Field(min_length=1, max_length=128)
     reference: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=1000)
+    pendingVerification: bool = False
 
 
 class InvoiceAllocationOut(BaseModel):
@@ -131,6 +132,9 @@ class RepaymentOut(BaseModel):
     paymentMethod: str
     allocatedInvoices: list[InvoiceAllocationOut]
     customerOutstandingEtb: float
+    paymentLineId: str | None = None
+    evidenceLevel: str | None = None
+    reference: str | None = None
 
 
 class CreditInsightsOut(BaseModel):
@@ -163,6 +167,7 @@ class POSTenderIn(BaseModel):
     paymentMethod: str = Field(min_length=1, max_length=32)
     amount: float = Field(gt=0, le=1_000_000_000)
     reference: str | None = Field(default=None, max_length=255)
+    pendingVerification: bool = False
 
 
 class POSCheckoutIn(BaseModel):
@@ -181,7 +186,16 @@ class POSTenderSummaryOut(BaseModel):
     cashEtb: float = 0.0
     telebirrEtb: float = 0.0
     cbeEtb: float = 0.0
+    boaEtb: float = 0.0
     creditEtb: float = 0.0
+
+
+class POSPaymentLineOut(BaseModel):
+    paymentLineId: str
+    paymentMethod: str
+    reference: str | None = None
+    evidenceLevel: str
+    amountEtb: float
 
 
 class POSCheckoutOut(BaseModel):
@@ -195,6 +209,7 @@ class POSCheckoutOut(BaseModel):
     creditRemainingEtb: float
     itemsCount: int
     isIdempotentReplay: bool = False
+    paymentLines: list[POSPaymentLineOut] = Field(default_factory=list)
 
 
 class POSProductLookupOut(BaseModel):
@@ -275,6 +290,7 @@ class DailyClosePreviewOut(BaseModel):
     expectedCashEtb: float
     expectedTelebirrEtb: float
     expectedCbeEtb: float
+    expectedBoaEtb: float = 0.0
     digitalL2VerifiedCount: int
     digitalUnverifiedCount: int
     creditIssuedEtb: float
@@ -307,6 +323,7 @@ class DailyCloseResultOut(BaseModel):
     cashVarianceEtb: float
     expectedTelebirrEtb: float
     expectedCbeEtb: float
+    expectedBoaEtb: float = 0.0
     creditIssuedEtb: float
     creditRepaidEtb: float
     netReceivablesDeltaEtb: float
